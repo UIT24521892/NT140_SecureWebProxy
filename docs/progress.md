@@ -11,7 +11,7 @@
 ## Chung
 - Môi trường: TV1 dùng Docker Desktop trên Mac M2 (arm64). Hướng dẫn chạy ở `README.md`; phần Windows/Linux chưa ai xác nhận.
 - `main` có INF-1..3, THR-3, và PR #3 (TLS-1/2/3/4/5/6/7/9, DOC-2). PR #1 (POL-1) còn mở.
-- Checkout chính `feat/thr-7` có thay đổi chưa commit (gồm `update_feeds.py`, `eval_fp.py`, `s03/s04/s11` untracked: TV3 chưa xem được). Lab đang chạy từ checkout chính.
+- Bản ghép THR-5/6/7 + sửa feed FATAL đã commit `e27a1ee` và push lên `feat/thr-7` (PR #10). Chờ TV3 review và nghiệm thu amd64. Lab đang chạy từ checkout chính.
 - Câu hỏi mở #1: fail-open làm bẩn cache. #2 đã chọn A và chờ nghiệm thu.
 - `squid -k parse`: không ERROR/FATAL sau `make feeds` đầy đủ; 1 WARNING `empty ACL threat_ips` (OpenPhish hôm nay 0 IP, URLhaus thiếu Auth-Key).
 
