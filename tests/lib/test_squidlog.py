@@ -17,10 +17,11 @@ from tests.lib import squidlog  # noqa: E402
 
 def line(test_id: str, method: str = "GET", url: str = "http://allowed.lab.test/",
          result: str = "TCP_MISS", status: str = "200", ts: str = "2026-11-12T10:00:00.000",
-         port: str | None = None) -> str:
+         port: str | None = None, infection: str | None = None) -> str:
     fields = [ts, "5", "10.10.0.101", "-", result, status, "1234", method, url,
               "-", "-", "-", "text/html", "-", test_id, "HIER_DIRECT"]
-    assert len(fields) == len(squidlog.FIELDS)
+    if infection is not None:
+        fields.append(infection)
     if port is not None:
         fields.append(port)
     return "\t".join(fields) + "\n"
@@ -126,6 +127,15 @@ class StaleLines(Base):
 
 
 class Format(Base):
+    def test_optional_icap_verdict_preserves_old_records_and_client_ports(self) -> None:
+        self.append(self.tls, line("OLD", port="40000"))
+        self.append(self.tls, line("NEW", port="40001", infection="Type=0; Resolution=2;"))
+        old, new = list(squidlog.trace_records(self.tls))
+        self.assertNotIn("icap_infection", old[0])
+        self.assertEqual(old[1], "40000")
+        self.assertEqual(new[0]["icap_infection"], "Type=0; Resolution=2;")
+        self.assertEqual(new[1], "40001")
+
     def test_wrong_field_count(self) -> None:
         with self.assertRaises(squidlog.LogFormatError):
             squidlog.parse_line("a\tb\n")

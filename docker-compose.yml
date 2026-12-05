@@ -187,13 +187,42 @@ services:
       # The first start downloads the signature database (spec §7).
       start_period: 360s
 
-  goaccess: # THR-7
+  goaccess: # THR-7, spec §10.3. Start: docker compose --profile dashboard up -d goaccess
     <<: *common
     profiles: [dashboard]
-    image: allinurl/goaccess:1.9.3  # [VERIFY] tag + arm64 before THR-7
+    image: allinurl/goaccess:1.9.3  # amd64 + arm64 checked (docs/verify-log.md)
     networks:
       wan: { ipv4_address: 172.30.0.60 }
     ports:
+      # 7890: HTML report (busybox httpd). 7891: goaccess WebSocket for live updates;
+      # its server answers only WebSocket handshakes, so it cannot serve the HTML itself.
       - "${PUBLISH_ADDR:-127.0.0.1}:7890:7890"
+      - "${PUBLISH_ADDR:-127.0.0.1}:7891:7891"
     volumes:
       - ./logs/squid:/var/log/squid:ro
+    # --log-format=SQUID expects a syslog prefix; this is Squid's native access.log
+    # (time.ms elapsed client code/status bytes method URL user hierarchy mime).
+    # No --ws-url: the page connects to ws://<its own host>:7891.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mkdir -p /tmp/report &&
+        httpd -p 7890 -h /tmp/report &&
+        exec goaccess /var/log/squid/access.log
+        --log-format='%x.%^ %~%L %h %^/%s %b %m %U %e %^ %M'
+        --date-format=%s --time-format=%s
+        --real-time-html --addr=0.0.0.0 --port=7891
+        --html-report-title='NT140 SWG' -o /tmp/report/index.html
+    healthcheck:
+      # Check the report and the IPv4 WebSocket listener (7891 = 1ED3, TCP LISTEN = 0A).
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:7890/index.html &&
+          grep -qiE ':1ED3[[:space:]]+[[:xdigit:]:]+[[:space:]]+0A[[:space:]]' /proc/net/tcp
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      squid: { condition: service_healthy }

@@ -70,7 +70,7 @@ Bài làm phải đáp ứng đủ các yêu cầu sau của đề:
 | `testweb` | build `docker/testweb` từ `nginx:1.27-alpine` | Giả lập “Internet”: site sạch, mạng xã hội, phishing giả, file EICAR, nội dung cache | wan | P0 |
 | `client-staff` | build `docker/client` từ `ubuntu:24.04` | Máy nhân viên (managed, tin Proxy CA) | lan_staff | P0 |
 | `client-guest` | cùng image | Máy khách/BYOD (unmanaged, **không** tin Proxy CA) | lan_guest | P0 |
-| `goaccess` | `allinurl/goaccess` (pin version) **[VERIFY]** | Dashboard HTML từ `access.log` | wan | P1 |
+| `goaccess` | `allinurl/goaccess:1.9.3` | Dashboard HTML từ `access.log`, kèm WebSocket cập nhật | wan | P1 |
 | `sniffer` | `nicolaka/netshoot` (pin version), `network_mode: service:squid`, compose profile `capture` | tcpdump | — | P1 |
 | `tcpecho` | `alpine/socat` (pin), nghe TCP 443 rồi echo lại | Thử tunnel không phải TLS qua CONNECT | wan | P2 |
 
@@ -86,8 +86,8 @@ Bài làm phải đáp ứng đủ các yêu cầu sau của đề:
 - `internal: true` làm client không có default route ra ngoài, nên con đường duy nhất là đi qua squid. Đây là cơ chế **egress enforcement** của lab, tương đương việc firewall chặn kết nối 80/443 trực tiếp. Báo cáo phải nêu rõ điểm này.
 - Port publish chỉ bind `127.0.0.1` **của Lab VM**:
   - `squid` 3128: để demo bằng trình duyệt.
-  - `goaccess` 7890.
-  - Truy cập từ laptop qua SSH tunnel: `ssh -L 3128:127.0.0.1:3128 -L 7890:127.0.0.1:7890 labvm`.
+  - `goaccess` 7890 (HTML) và 7891 (WebSocket).
+  - Truy cập từ laptop qua SSH tunnel: `ssh -L 3128:127.0.0.1:3128 -L 7890:127.0.0.1:7890 -L 7891:127.0.0.1:7891 labvm`.
 
 ### 2.3 Domain giả lập (TLD `.lab.test`, theo RFC 6761)
 
@@ -322,7 +322,7 @@ Script `scripts/set-worktime.sh real|always|never` ghi file `policy/generated/wo
   - Tên là `ERR_LAB_<REASON>`, viết hoa, đổi `-` thành `_`. Ví dụ: `ERR_LAB_IP_LITERAL`.
   - Nội dung HTML song ngữ Việt/Anh, gồm: lý do, URL (`%U`), IP client (`%i`), user (`%a`), thời gian (`%T`), và marker **bắt buộc** `<!-- LAB-BLOCK reason=<reason> -->`.
 - **Cài template:** Dockerfile đặt các template vào error directory của Squid **[VERIFY đường dẫn]**. Nếu dùng `error_directory` riêng thì phải copy kèm toàn bộ template mặc định.
-- **Hạn chế cần đưa vào báo cáo:** khi HTTPS bị chặn ở bước CONNECT, Squid (cổng `ssl-bump`) trả 200 cho CONNECT rồi bump kết nối để đưa trang chặn. Máy tin Proxy CA thấy trang chặn; máy **không** tin Proxy CA (guest/BYOD) chỉ thấy lỗi chứng chỉ, kể cả ở mode splice (xem verify-log 2026-11-11 và open-questions #2).
+- **Hạn chế cần đưa vào báo cáo:** khi Squid từ chối HTTPS ở bước CONNECT và phải gửi trang chặn trên cổng `ssl-bump`, nó trả 200 cho CONNECT rồi bump kết nối để đưa trang chặn. Thử thách xác thực 407 được trả trực tiếp. Máy tin Proxy CA thấy trang chặn. Guest/BYOD chỉ thấy lỗi chứng chỉ, kể cả ở mode splice (xem open-questions #2).
 
 ### 5.7 Giới hạn băng thông
 
@@ -534,9 +534,10 @@ probe.sh [-u user:pass] [-t TEST_ID] [--cacert FILE] [--pinned] [--dryrun] [--di
 | 11 | bump mode | `%ssl::bump_mode` |
 | 12 | policy | `%{policy}note` |
 | 13 | MIME | `%mt` |
-| 14 | tóm tắt adaptation/ICAP | `%adapt::sum_trs` **[VERIFY]** |
+| 14 | tổng thời gian phản hồi adaptation (ms) | `%adapt::sum_trs` |
 | 15 | test id | `%{X-Lab-Test-Id}>h` |
 | 16 | hierarchy | `%Sh` |
+| 17 | verdict virus từ ICAP | `%{X-Infection-Found}adapt::<last_h` **[VERIFY trên lab]** |
 
 - `cache.log`: `debug_options ALL,1`.
 - Không ghi mật khẩu hay header `Proxy-Authorization` vào log.
@@ -546,13 +547,13 @@ probe.sh [-u user:pass] [-t TEST_ID] [--cacert FILE] [--pinned] [--dryrun] [--di
 Đọc `access_lab.log`, sinh `results/log_summary.md` và `log_summary.json`, gồm:
 - tổng số request; ALLOW/DENY theo `policy`, theo user, theo IP;
 - top 10 domain bị chặn;
-- cache hit ratio theo số request và theo bytes (HIT = `%Ss` chứa `HIT`);
-- số lượng splice và bump;
-- số lần ICAP phát hiện virus.
+- cache hit ratio theo số request và theo bytes (HIT = `%Ss` chứa `HIT`, mẫu số gồm HIT, MISS và `TCP_REFRESH_*`);
+- số splice đã đóng và số bump, trong đó báo riêng kết nối bị từ chối rồi ép bump;
+- số lần ICAP phát hiện virus theo `Type=0` từ trường 17, kèm số request có trường này. Với log cũ 16 trường, chỉ số verdict hiển thị `n/a`.
 
 ### 10.3 Dashboard (P1)
 
-Service `goaccess` đọc `access.log` (`--log-format=SQUID`), xuất HTML real-time tại `http://127.0.0.1:7890`.
+Bật profile `dashboard` để GoAccess đọc `access.log` native với format tự khai trong Compose. Mở `http://127.0.0.1:7890` để xem HTML. Trình duyệt nhận cập nhật trực tiếp qua WebSocket cổng 7891 trên cùng host.
 
 ### 10.4 Capture (P1)
 
@@ -596,7 +597,7 @@ Case(id="T5.9", actor="alice", kind="probe",
   | `alice-unmanaged` | client-staff | alice | `--cacert lab-public-ca.crt` (giả lập thiết bị chưa cài Proxy CA) |
 
 - **`kind`:**
-  - `probe`: một lần probe.
+  - `probe`: một lần probe, có thể yêu cầu thêm các trường log trên cùng test ID.
   - `probe_sample`: lấy N host ngẫu nhiên (seed cố định) từ một file list, probe từng host với `--dryrun`. PASS khi tỉ lệ khớp `expect` đạt ≥ `min_rate` (mặc định 1.0).
   - `logcheck`: kiểm tra dòng log của một test ID khác theo field/regex.
   - `cmd`: chạy lệnh trong container và kiểm tra exit code / output.
@@ -624,13 +625,13 @@ Case(id="T5.9", actor="alice", kind="probe",
 
 | Nguồn | URL **[VERIFY tất cả]** | Đầu ra |
 |---|---|---|
-| URLhaus hostfile (abuse.ch) | `https://urlhaus.abuse.ch/downloads/hostfile/` | `feeds/malware.txt` (host), `feeds/threat_ips.txt` (IP) |
+| URLhaus (abuse.ch), cần Auth-Key | `https://urlhaus-api.abuse.ch/v2/files/exports/<ABUSECH_AUTH_KEY>/recent.csv` | `feeds/malware.txt` (host), `feeds/threat_ips.txt` (IP) |
 | OpenPhish community | `https://openphish.com/feed.txt` | `feeds/phishing.txt` (hostname trích từ URL) |
 | UT1 (Univ. Toulouse Capitole) | `https://dsi.ut-capitole.fr/blacklists/download/<cat>.tar.gz` | `feeds/ut1_<cat>.txt` |
 
 - **Category UT1 mặc định:** `gambling`, `games`, `social_networks`, `phishing`, `malware`.
   - `adult` không bật mặc định vì quá lớn. Có thể bật qua biến `UT1_CATEGORIES`.
-- Nếu abuse.ch yêu cầu Auth-Key thì đọc từ biến `ABUSECH_AUTH_KEY`.
+- Đọc Auth-Key của URLhaus từ `ABUSECH_AUTH_KEY`. Thiếu key thì giữ feed cũ và ghi lý do. Nếu chưa có dữ liệu cũ, T4.6 sẽ SKIP.
 
 ### 12.2 Quy tắc chuẩn hóa
 
@@ -639,7 +640,7 @@ Case(id="T5.9", actor="alice", kind="probe",
 - **Phishing/URLhaus:** dùng **exact host** (không có `.` đầu), để không chặn nhầm cả nền tảng shared hosting. **UT1:** dùng `.domain`.
 - **Lọc qua allowlist:** loại các entry khớp `never_block.txt` và đếm số entry bị loại. Đây là số liệu cho phần đánh giá trade-off FP/FN.
 - **Khử trùng lặp:** bỏ entry trùng và entry đã được một `.parent` trong cùng file bao phủ (nếu không, Squid sẽ cảnh báo).
-- **Ghi file an toàn:** ghi atomic (file tạm rồi rename). Nếu tải lỗi thì **giữ file cũ**.
+- **Ghi file an toàn:** ghi atomic (file tạm rồi rename). Nếu tải lỗi hoặc nội dung sai định dạng thì **giữ file cũ**. Chỉ nhận archive UT1 có member `domains` đúng category được yêu cầu.
 - **Thống kê:** ghi số liệu ra `results/feeds_stats.json` (số entry, số bị loại, thời điểm).
 - **Snapshot:** lưu bản sao theo ngày vào `policy/lists/feeds/snapshots/<YYYY-MM-DD>/`, phục vụ đánh giá độ tươi của feed.
 - Đặt `User-Agent: NT140-lab-feed-updater`.
@@ -695,7 +696,7 @@ Ký hiệu:
 | T1.2 | guest | http://social.lab.test/ | BLOCK:social |
 | T1.3 | guest | http://games.lab.test/ | BLOCK:games |
 | T1.4 | guest | http://stream.lab.test/ | BLOCK:streaming |
-| T1.5 | guest | https://social.lab.test/ | BLOCK:social (tại CONNECT) |
+| T1.5 | guest | https://social.lab.test/ | TLS_ERROR [L], log CONNECT `TCP_DENIED/200 policy=social` |
 | T1.6 | guest | http://gamble.lab.test/ | BLOCK:gambling |
 | T1.7 | alice | http://social.lab.test/ | ALLOW (ngoài giờ) |
 | T1.8 | anon | http://allowed.lab.test/ | AUTH_REQUIRED (staff net bắt buộc auth, guest net thì không) |
@@ -730,7 +731,7 @@ Ký hiệu:
 |---|---|---|---|
 | T4.1 | alice | http://uitbank-secure-login.lab.test/login | BLOCK:phishing |
 | T4.2 | admin1 | http://uitbank-secure-login.lab.test/login | BLOCK:phishing (threat áp cho cả admin) |
-| T4.3 | guest | https://uitbank-secure-login.lab.test/login | BLOCK:phishing |
+| T4.3 | guest | https://uitbank-secure-login.lab.test/login | TLS_ERROR [L], log CONNECT `TCP_DENIED/200 policy=phishing` |
 | T4.4 | alice | http://uitbank.lab.test/ | ALLOW (không chặn nhầm site thật) |
 | T4.5 | alice | probe_sample 20 host từ `feeds/phishing.txt`, dryrun | BLOCK:phishing, 100% |
 | T4.6 | alice | probe_sample 20 host từ `feeds/malware.txt`, dryrun | BLOCK:malware, 100% |
@@ -841,8 +842,8 @@ ECH và VPN/Tor: phân tích lý thuyết trong `docs/tls-limitations.md` (§16)
 | B4 | Qua proxy, HTTP, MISS, có ICAP |
 | B5 | Trực tiếp, HTTPS |
 | B6 | Qua proxy, HTTPS splice |
-| B7 | Qua proxy, HTTPS bump |
-| B8 | Qua proxy, HTTPS bump + ICAP |
+| B7 | Qua proxy, HTTPS với `TLS_MODE=bump`, không ICAP |
+| B8 | Qua proxy, HTTPS với `TLS_MODE=bump` + ICAP |
 
 - Để đo B2/B3/B6/B7 “không ICAP”, runner tạm thời đặt `adaptation_access svc_av deny all` qua biến `ICAP_ENABLED=0` rồi reconfigure.
 - Output: `results/bench/<ts>/bench.csv` và `bench.md`.
@@ -972,7 +973,7 @@ Phần chữ viết bằng tiếng Việt. Thuật ngữ kỹ thuật giữ nguy
 ## 17. Definition of Done toàn dự án
 
 1. Từ một bản clone sạch, `make init && make up` đưa mọi service về trạng thái healthy trong ≤ 10 phút (bao gồm thời gian tải signature ClamAV).
-2. `make test` cho kết quả **tất cả case P0 đều PASS** trên **cả hai kiến trúc**: arm64 (Lab VM trên UTM/M2) và amd64. Case P1 phải PASS, hoặc SKIP kèm lý do rõ ràng (vd không tải được feed).
+2. `make test` cho kết quả **tất cả case P0 đều đạt** trên **cả hai kiến trúc**: arm64 (Lab VM trên UTM/M2) và amd64. `PASS (limitation)` được tính đạt cho case `[L]` khi outcome và bằng chứng bắt buộc đều khớp. Case P1 phải đạt, hoặc SKIP kèm lý do rõ ràng (vd không tải được feed).
 3. `squid -k parse` không có `ERROR`. `WARNING` được phép nếu đã giải thích trong verify-log.
 4. File `results.md` được sinh tự động, có ≥ 80 case, phủ ≥ 10 scenario.
 5. `make bench`, `make summary`, `make eval-fp` đều sinh ra file kết quả.

@@ -386,7 +386,7 @@ Cột “DoD” là điều kiện để coi task là xong. Ngoài điều kiệ
 | ID | Việc | Spec | Phụ thuộc | DoD |
 |---|---|---|---|---|
 | THR-2 | `tests/run_all.py`, `tests/lib/` (model Case, quản lý state, lấy evidence từ log, ghi CSV/MD), `s00_smoke.py`; tuần 1 kiểm tra phần khung, bổ sung kiểm tra antivirus khi có THR-4 | §11, §13 S0 | TLS-2; THR-4 để chạy đủ S0 (có thể mock probe trước) | `make test S=S0` sinh `results/latest/results.md`; đủ S0 đạt trước M2 |
-| THR-3 | `60-logging.conf` (logformat `lab`, TSV, 16 trường), parser log dùng chung trong `tests/lib` | §10.1 | INF-3 | Runner tìm được dòng log theo `X-Lab-Test-Id` |
+| THR-3 | `60-logging.conf` (logformat `lab`, TSV, 17 trường), parser dùng chung đọc được cả log cũ 16 trường | §10.1 | INF-3 | Runner tìm được dòng log theo `X-Lab-Test-Id` |
 | THR-4 | Service clamav (kiểm tra arm64, có fallback), image icap (`virus_scan` + `clamd_mod`), `icap.conf.tmpl`, `set-icap.sh`, template VIRUS_FOUND, module `s05` | §7, §13 S5 | INF-3, TLS-9 | S5 PASS (gồm cả các case `[L]` và fail-closed/fail-open) trên 2 kiến trúc |
 | THR-5 | `update_feeds.py` (URLhaus, OpenPhish, UT1, chuẩn hóa, snapshot, thống kê), `14-dryrun.conf`, module `s03` | §12, §13 S3 | POL-2, THR-2 | `make feeds` ra file không rỗng. S3, T4.5, T4.6 PASS |
 | THR-6 | Module `s04`, `s11`; dùng bản thống kê log tối thiểu của THR-7 để kiểm tra audit | §13 S4, S11 | POL-3, THR-3 | S4 (phần local), S11 PASS |

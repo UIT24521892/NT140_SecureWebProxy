@@ -1,293 +1,290 @@
 #!/usr/bin/env python3
+"""Summarise access_lab.log into results/log_summary.{md,json} (spec §10.2, THR-7).
 
+    python3 scripts/log_summary.py [--input LOG] [--json OUT] [--markdown OUT]
+
+Splice is counted on TCP_TUNNEL. Bumps that delivered policy errors are
+reported separately. An optional TLS trace identifies duplicate error pages.
+Legacy logs lack the ICAP verdict and contribute no verified virus count.
+"""
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from tests.lib import squidlog
+from tests.lib import squidlog  # noqa: E402
+
+# spec §5.6 reasons; a Squid default error counts as `default`.
+REASONS = frozenset({
+    "phishing", "malware", "doh", "ip-literal", "gambling", "social", "games",
+    "streaming", "worktime", "path", "filetype", "filetype-mime",
+    "malware-content", "sni-threat",
+})
+OUTCOMES = ("ALLOW", "DENY", "AUTH_REQUIRED")
+TLS_MODES = ("splice", "bump", "terminate")
+TOP_N = 10
 
 
-def is_denied(record: dict) -> bool:
-    result = str(record.get("result") or "").upper()
-    status = record.get("status")
-
-    return (
-        "DENIED" in result
-        or status in (403, 407)
-        or str(record.get("policy") or "").lower() in {
-            "phishing",
-            "malware-content",
-            "social",
-            "games",
-            "gambling",
-            "path",
-            "worktime",
-            "sni-threat",
-        }
-    )
+def is_step(rec: dict) -> bool:
+    """Successful CONNECT handshake line preceding the tunneled or bumped request."""
+    return (rec.get("result") == "NONE_NONE" and rec.get("method") == "CONNECT"
+            and rec.get("status") == 200 and rec.get("bump_mode") in ("splice", "bump")
+            and rec.get("policy") not in REASONS)
 
 
-def decision(record: dict) -> str:
-    return "DENY" if is_denied(record) else "ALLOW"
+def is_virus(rec: dict) -> bool:
+    """c-icap sent an explicit virus verdict (Type=0)."""
+    return re.match(r"^\s*Type\s*=\s*0\s*;", rec.get("icap_infection") or "") is not None
 
 
-def domain(record: dict) -> str:
-    url = str(record.get("url") or "")
-    parsed = urlparse(url)
+def outcome(rec: dict) -> str:
+    if rec.get("status") == 407:
+        return "AUTH_REQUIRED"
+    if ("DENIED" in str(rec.get("result") or "")
+            or rec.get("policy") in REASONS or (rec.get("status") == 403 and is_virus(rec))):
+        return "DENY"
+    return "ALLOW"
 
-    if parsed.hostname:
-        return parsed.hostname
 
-    return "-"
+def reason(rec: dict) -> str:
+    """Block reason of a DENY record, `-` for anything else."""
+    if outcome(rec) != "DENY":
+        return "-"
+    if rec.get("policy") in REASONS:
+        return str(rec["policy"])
+    return "malware-content" if is_virus(rec) else "default"
 
 
-def cache_state(record: dict) -> str | None:
-    result = str(record.get("result") or "").upper()
+def host(rec: dict) -> str:
+    url = str(rec.get("url") or "")
+    if "://" in url:
+        try:
+            return urlsplit(url).hostname or "-"
+        except ValueError:
+            return "-"
+    # CONNECT logs authority form: host:port
+    name, sep, port = url.rpartition(":")
+    return name if sep and port.isdigit() else (url or "-")
 
+
+def tls_mode(rec: dict) -> str | None:
+    """Count each completed splice and each CONNECT that bumps or terminates."""
+    mode = rec.get("bump_mode")
+    if rec.get("method") != "CONNECT" or mode not in TLS_MODES:
+        return None
+    if mode == "splice" and rec.get("result") != "TCP_TUNNEL":
+        return None
+    return str(mode)
+
+
+def cache_state(rec: dict) -> str | None:
+    """spec §10.2: HIT when %Ss contains HIT."""
+    result = str(rec.get("result") or "")
     if "HIT" in result:
         return "HIT"
-
     if "MISS" in result:
         return "MISS"
-
+    if result.startswith("TCP_REFRESH_"):
+        return "REVALIDATED"
     return None
 
 
-def is_virus(record: dict) -> bool:
-    values = [
-        str(record.get("policy") or ""),
-        str(record.get("result") or ""),
-        str(record.get("mime") or ""),
-        str(record.get("url") or ""),
-    ]
-
-    text = " ".join(values).lower()
-
-    return any(
-        marker in text
-        for marker in (
-            "virus",
-            "eicar",
-            "malware-content",
-            "virus_found",
-        )
-    )
+def duplicate_error_pages(trace_path: Path) -> Counter:
+    """Find inner 403 responses for denied CONNECTs using the trace's client port."""
+    denied: set[tuple[str, str]] = set()
+    duplicates: Counter = Counter()
+    for rec, port in squidlog.trace_records(trace_path):
+        connection = rec["client_ip"], port
+        if rec["method"] == "CONNECT":
+            denied.discard(connection)
+            if (rec["bump_mode"] == "bump" and rec["status"] == 200
+                    and outcome(rec) == "DENY"):
+                denied.add(connection)
+        elif connection in denied:
+            denied.remove(connection)
+            if rec["result"] == "NONE_NONE" and rec["status"] == 403:
+                duplicates[tuple(rec.items())] += 1
+    return duplicates
 
 
 def load_records(path: Path) -> tuple[list[dict], int]:
-    records = []
+    records: list[dict] = []
     malformed = 0
-
-    if not path.exists():
-        raise FileNotFoundError(f"log file not found: {path}")
-
-    with path.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             if not line.strip():
                 continue
-
             try:
                 records.append(squidlog.parse_line(line))
             except squidlog.LogFormatError:
                 malformed += 1
-
     return records, malformed
 
 
-def nested_counts(records: list[dict], field: str) -> dict:
-    output = defaultdict(Counter)
+def _ratio(part: int, whole: int) -> float | None:
+    return round(part / whole, 4) if whole else None
 
-    for record in records:
-        key = str(record.get(field) or "-")
-        output[key][decision(record)] += 1
+
+def _by(records: list[dict], key: str) -> dict[str, dict[str, int]]:
+    table: dict[str, Counter] = defaultdict(Counter)
+    for rec in records:
+        table[str(rec.get(key) or "-")][outcome(rec)] += 1
+    return {k: {o: c[o] for o in OUTCOMES} for k, c in sorted(table.items())}
+
+
+def build_summary(records: list[dict], malformed: int = 0,
+                  source: str = "-", duplicate_pages: Counter | None = None) -> dict[str, Any]:
+    duplicate_pages = duplicate_pages.copy() if duplicate_pages else Counter()
+    counted = []
+    for rec in records:
+        signature = tuple(rec.items())
+        if duplicate_pages[signature]:
+            duplicate_pages[signature] -= 1
+        elif not is_step(rec):
+            counted.append(rec)
+    outcomes = Counter(outcome(r) for r in counted)
+    denied = [r for r in counted if outcome(r) == "DENY"]
+
+    by_reason: dict[str, Counter] = defaultdict(Counter)
+    for rec in counted:
+        by_reason[reason(rec)][outcome(rec)] += 1
+
+    hits: Counter = Counter()
+    hit_bytes: Counter = Counter()
+    for rec in counted:
+        state = cache_state(rec)
+        if state:
+            hits[state] += 1
+            size = rec.get("bytes")
+            hit_bytes[state] += size if isinstance(size, int) else 0
+    tls = Counter(m for m in map(tls_mode, records) if m)
+    forced_bumps = sum(tls_mode(r) == "bump" and outcome(r) == "DENY" for r in records)
+    verdict_records = sum("icap_infection" in r for r in counted)
 
     return {
-        key: {
-            "ALLOW": counts.get("ALLOW", 0),
-            "DENY": counts.get("DENY", 0),
-        }
-        for key, counts in sorted(output.items())
-    }
-
-
-def build_summary(records: list[dict], malformed: int) -> dict:
-    allow = sum(decision(record) == "ALLOW" for record in records)
-    deny = sum(decision(record) == "DENY" for record in records)
-
-    policy_counts = Counter()
-    blocked_domains = Counter()
-    cache_counts = Counter()
-    cache_bytes = Counter()
-    bump_counts = Counter()
-    virus_count = 0
-
-    for record in records:
-        current_decision = decision(record)
-        policy = str(record.get("policy") or "-")
-        policy_counts[(policy, current_decision)] += 1
-
-        if current_decision == "DENY":
-            blocked_domains[domain(record)] += 1
-
-        cache = cache_state(record)
-        if cache:
-            cache_counts[cache] += 1
-            cache_bytes[cache] += int(record.get("bytes") or 0)
-
-        bump = str(record.get("bump_mode") or "").lower()
-        if bump in {"splice", "bump"}:
-            bump_counts[bump] += 1
-
-        if is_virus(record):
-            virus_count += 1
-
-    total_cache_requests = cache_counts["HIT"] + cache_counts["MISS"]
-    total_cache_bytes = cache_bytes["HIT"] + cache_bytes["MISS"]
-
-    summary = {
-        "input": "logs/squid/access_lab.log",
-        "total_records": len(records),
-        "malformed_records": malformed,
-        "allow_deny": {
-            "ALLOW": allow,
-            "DENY": deny,
-        },
-        "by_policy": nested_counts(records, "policy"),
-        "by_user": nested_counts(records, "user"),
-        "by_client_ip": nested_counts(records, "client_ip"),
+        "input": source,
+        "total_lines": len(records) + malformed,
+        "malformed_lines": malformed,
+        "step_lines": len(records) - len(counted),
+        "total_requests": len(counted),
+        "outcomes": {o: outcomes[o] for o in OUTCOMES},
+        "by_policy": {k: {o: c[o] for o in OUTCOMES}
+                      for k, c in sorted(by_reason.items())},
+        "by_user": _by(counted, "user"),
+        "by_client_ip": _by(counted, "client_ip"),
         "top_blocked_domains": [
-            {"domain": name, "count": count}
-            for name, count in blocked_domains.most_common(10)
+            {"domain": d, "count": n}
+            for d, n in Counter(host(r) for r in denied).most_common(TOP_N)
         ],
         "cache": {
-            "requests": {
-                "HIT": cache_counts["HIT"],
-                "MISS": cache_counts["MISS"],
-                "hit_ratio": (
-                    cache_counts["HIT"] / total_cache_requests
-                    if total_cache_requests
-                    else None
-                ),
-            },
-            "bytes": {
-                "HIT": cache_bytes["HIT"],
-                "MISS": cache_bytes["MISS"],
-                "hit_ratio": (
-                    cache_bytes["HIT"] / total_cache_bytes
-                    if total_cache_bytes
-                    else None
-                ),
-            },
+            kind: {**{key: totals[key] for key in ("HIT", "MISS", "REVALIDATED")},
+                   "hit_ratio": _ratio(totals["HIT"], sum(totals.values()))}
+            for kind, totals in (("requests", hits), ("bytes", hit_bytes))
         },
-        "tls": {
-            "splice": bump_counts["splice"],
-            "bump": bump_counts["bump"],
-        },
-        "virus_detected": virus_count,
+        "tls_connections": {m: tls[m] for m in TLS_MODES},
+        "tls_policy_bumps": forced_bumps,
+        "virus_detected": sum(1 for r in counted if is_virus(r)) if verdict_records else None,
+        "icap_verdict_records": verdict_records,
     }
 
-    return summary
+
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value * 100:.1f}%"
 
 
-def render_markdown(summary: dict) -> str:
-    allow = summary["allow_deny"]["ALLOW"]
-    deny = summary["allow_deny"]["DENY"]
-    cache_requests = summary["cache"]["requests"]
-    cache_bytes = summary["cache"]["bytes"]
+def _table(title: str, head: str, rows: dict[str, dict[str, int]]) -> list[str]:
+    lines = ["", f"## {title}", "", f"| {head} | ALLOW | DENY | AUTH_REQUIRED |",
+             "|---|---:|---:|---:|"]
+    lines += [f"| `{k}` | {v['ALLOW']} | {v['DENY']} | {v['AUTH_REQUIRED']} |"
+              for k, v in rows.items()]
+    return lines if rows else lines + ["| (none) | 0 | 0 | 0 |"]
 
+
+def render_markdown(s: dict[str, Any]) -> str:
+    out, req, byt = s["outcomes"], s["cache"]["requests"], s["cache"]["bytes"]
+    tls = s["tls_connections"]
+    virus = s["virus_detected"] if s["virus_detected"] is not None else "n/a"
     lines = [
         "# Squid access log summary",
         "",
-        f"- Total records: **{summary['total_records']}**",
-        f"- Malformed records: **{summary['malformed_records']}**",
-        f"- ALLOW: **{allow}**",
-        f"- DENY: **{deny}**",
-        f"- Virus detected: **{summary['virus_detected']}**",
+        f"Source: `{s['input']}`. {s['total_lines']} lines, "
+        f"{s['malformed_lines']} malformed, {s['step_lines']} SslBump step lines "
+        "not counted as requests.",
+        "",
+        f"- Requests: **{s['total_requests']}**",
+        f"- ALLOW: **{out['ALLOW']}**, DENY: **{out['DENY']}**, "
+        f"AUTH_REQUIRED: **{out['AUTH_REQUIRED']}**",
+        f"- Virus detected by ICAP: **{virus}** "
+        f"({s['icap_verdict_records']}/{s['total_requests']} requests with an ICAP verdict field)",
         "",
         "## Cache",
         "",
-        f"- Request HIT: {cache_requests['HIT']}",
-        f"- Request MISS: {cache_requests['MISS']}",
-        f"- Request hit ratio: {cache_requests['hit_ratio']}",
-        f"- Bytes HIT: {cache_bytes['HIT']}",
-        f"- Bytes MISS: {cache_bytes['MISS']}",
-        f"- Bytes hit ratio: {cache_bytes['hit_ratio']}",
+        "| | HIT | MISS | Revalidated | Hit ratio |",
+        "|---|---:|---:|---:|---:|",
+        f"| Requests | {req['HIT']} | {req['MISS']} | {req['REVALIDATED']} | {_pct(req['hit_ratio'])} |",
+        f"| Bytes | {byt['HIT']} | {byt['MISS']} | {byt['REVALIDATED']} | {_pct(byt['hit_ratio'])} |",
         "",
-        "## TLS",
+        "## TLS connections",
         "",
-        f"- Splice: {summary['tls']['splice']}",
-        f"- Bump: {summary['tls']['bump']}",
+        f"- Splice: {tls['splice']}",
+        f"- Bump: {tls['bump']} ({s['tls_policy_bumps']} forced by policy denial)",
+        f"- Terminate: {tls['terminate']}",
         "",
         "## Top blocked domains",
         "",
         "| Domain | Count |",
         "|---|---:|",
     ]
-
-    for item in summary["top_blocked_domains"]:
-        lines.append(f"| `{item['domain']}` | {item['count']} |")
-
-    if not summary["top_blocked_domains"]:
-        lines.append("| None | 0 |")
-
-    lines.extend(["", "## By policy", "", "| Policy | ALLOW | DENY |", "|---|---:|---:|"])
-
-    for policy, counts in summary["by_policy"].items():
-        lines.append(
-            f"| `{policy}` | {counts['ALLOW']} | {counts['DENY']} |"
-        )
-
+    lines += [f"| `{d['domain']}` | {d['count']} |" for d in s["top_blocked_domains"]]
+    if not s["top_blocked_domains"]:
+        lines.append("| (none) | 0 |")
+    lines += _table("By policy", "Policy", s["by_policy"])
+    lines += _table("By user", "User", s["by_user"])
+    lines += _table("By client IP", "Client IP", s["by_client_ip"])
     return "\n".join(lines) + "\n"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--input",
-        default="logs/squid/access_lab.log",
-    )
-    parser.add_argument(
-        "--json",
-        default="results/log_summary.json",
-    )
-    parser.add_argument(
-        "--markdown",
-        default="results/log_summary.md",
-    )
-    args = parser.parse_args()
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--input", type=Path, default=squidlog.DEFAULT_LOG)
+    ap.add_argument("--tls-trace", type=Path, help="matching access_tls.log for duplicate error pages")
+    ap.add_argument("--json", type=Path, default=REPO_ROOT / "results/log_summary.json")
+    ap.add_argument("--markdown", type=Path, default=REPO_ROOT / "results/log_summary.md")
+    args = ap.parse_args(argv)
 
-    records, malformed = load_records(Path(args.input))
-    summary = build_summary(records, malformed)
+    if not args.input.is_file():
+        print(f"log_summary: {args.input} not found (run `make up` and `make test` first)",
+              file=sys.stderr)
+        return 1
+    records, malformed = load_records(args.input)
+    trace = args.tls_trace
+    if trace is None and args.input.name == "access_lab.log":
+        trace = args.input.with_name("access_tls.log")
+    if args.tls_trace and not args.tls_trace.is_file():
+        ap.error(f"TLS trace not found: {args.tls_trace}")
+    duplicates = duplicate_error_pages(trace) if trace else None
+    summary = build_summary(records, malformed, str(args.input), duplicates)
 
-    json_path = Path(args.json)
-    markdown_path = Path(args.markdown)
+    for path in (args.json, args.markdown):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    args.json.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
+                         encoding="utf-8")
+    args.markdown.write_text(render_markdown(summary), encoding="utf-8")
 
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.parent.mkdir(parents=True, exist_ok=True)
-
-    json_path.write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    markdown_path.write_text(
-        render_markdown(summary),
-        encoding="utf-8",
-    )
-
-    print(f"Wrote {json_path}")
-    print(f"Wrote {markdown_path}")
-    print(f"Records: {summary['total_records']}")
-    print(f"ALLOW: {summary['allow_deny']['ALLOW']}")
-    print(f"DENY: {summary['allow_deny']['DENY']}")
-
+    out = summary["outcomes"]
+    print(f"Wrote {args.json} and {args.markdown}")
+    print(f"Requests {summary['total_requests']}: ALLOW {out['ALLOW']}, "
+          f"DENY {out['DENY']}, AUTH_REQUIRED {out['AUTH_REQUIRED']}, "
+          f"virus {summary['virus_detected']}")
     return 0
 
 
