@@ -10,6 +10,7 @@ spec §13 and are never adjusted to match what the lab returns.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import random
 import re
@@ -19,16 +20,19 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from tests.lib import lab, report, squidlog  # noqa: E402
+from tests.lib import lab, report, sample_filter, squidlog  # noqa: E402
 from tests.lib.model import (ACTORS, DEFAULT_STATE, FAIL, PASS, PASS_LIMITATION,  # noqa: E402
-                             SKIP, Case, Result)
+                             RUN_SCOPE, SKIP, Case, Result)
 
 SCENARIO_DIR = REPO_ROOT / "tests" / "scenarios"
 SAMPLE_SEED = 140  # fixed so probe_sample picks the same hosts on every run
+LOG_DIR = REPO_ROOT / "logs"  # bind mounts of the service logs (spec §10.1)
+AUTH_HEADER = re.compile(r"(?<![\w-])proxy-authorization[\"']?\s*[:=]", re.IGNORECASE)
 
 
 class Runner:
@@ -36,6 +40,7 @@ class Runner:
         self.run_id = run_id
         self.state = lab.StateManager()
         self.ran: set[str] = set()  # ids of cases that sent a request
+        self.cases: dict[str, Case] = {}  # every case run so far, by id
 
     def test_id(self, case_id: str) -> str:
         return f"{self.run_id}.{case_id}"
@@ -76,6 +81,7 @@ class Runner:
             raise lab.Unavailable(f"squid has no deny rule for '{case.reason}' (POL-3); "
                                   "request not sent")
         tid = self.test_id(case.id)
+        since = squidlog.mark() if case.fields else None
         res = self.probe(case, self.url_of(case), tid)
         self.ran.add(case.id)
         ok = self.matches(case, res)
@@ -88,7 +94,14 @@ class Runner:
             ok = ok and (case.min_speed is None or speed > case.min_speed)
             ok = ok and (case.max_speed is None or speed <= case.max_speed)
             observed += f" speed={speed:.0f}B/s"
-        return ok, observed, squidlog.evidence(squidlog.best_record(tid))
+        record = squidlog.best_record(tid, since=since)
+        if case.fields:
+            matches = [r for r in squidlog.all_records(tid, since)
+                       if r["test_id"] == tid and self.fields_ok(r, case.fields)]
+            ok = ok and bool(matches)
+            if matches:
+                record = matches[-1]
+        return ok, observed, squidlog.evidence(record)
 
     def run_repeat(self, case: Case) -> tuple[bool, str, str]:
         tid, url = self.test_id(case.id), self.url_of(case)
@@ -111,6 +124,16 @@ class Runner:
                         if line.strip() and not line.lstrip().startswith("#")})
         if not hosts:
             raise lab.Unavailable(f"{case.list_file} is empty or missing (run `make feeds`)")
+        # http_access is first-match (spec §5.4): a host that an earlier rule catches is
+        # blocked with another reason, so it is not a valid sample for this list.
+        # Source ACL of the actor: client-guest sits in lan_guest (spec §2.2, §5.2).
+        src_acls = {"net_guest"} if ACTORS[case.actor or ""].service == "client-guest" \
+            else {"net_staff"}
+        kept = sample_filter.filter_earlier(hosts, path, src_acls)
+        note = kept.note(case.list_file or "")
+        hosts = kept.kept
+        if not hosts:
+            raise lab.Unavailable(f"{case.list_file}: no host left to sample ({note})")
         # Safety (spec §12.3): without this rule a dryrun request would reach the feed host.
         guard = lab.exec_in("squid", ["grep", "-Eqrs", r"^never_direct allow dryrun",
                                       "/etc/squid/conf.d/"])
@@ -127,26 +150,120 @@ class Runner:
                 misses.append(f"{host}={res['outcome']}")
         self.ran.add(case.id)
         rate = good / len(picked)
+        detail = "misses: " + ", ".join(misses[:5]) if misses else "all sampled hosts matched"
         return (rate >= case.min_rate, f"{good}/{len(picked)} matched ({rate:.0%})",
-                "misses: " + ", ".join(misses[:5]) if misses else "all sampled hosts matched")
+                f"{detail}; {note}")
+
+    def case_of(self, test_id: str | None) -> Case | None:
+        """Case that sent a request tagged `<runid>.<case id>[.suffix]`."""
+        prefix = self.run_id + "."
+        if not test_id or not test_id.startswith(prefix):
+            return None
+        rest = test_id[len(prefix):]
+        ids = [i for i in self.cases if rest == i or rest.startswith(i + ".")]
+        return self.cases[max(ids, key=len)] if ids else None
+
+    @staticmethod
+    def field_ok(rec: dict, name: str, want: Any) -> bool:
+        have = rec.get(name)
+        return have == want or (have is not None
+                                and re.fullmatch(str(want), str(have)) is not None)
+
+    def fields_ok(self, record: dict, fields: dict) -> bool:
+        return all(self.field_ok(record, key, value) for key, value in fields.items())
 
     def run_logcheck(self, case: Case) -> tuple[bool, str, str]:
+        if case.forbidden:
+            return self.check_secrets(case)
+        if case.source == RUN_SCOPE:
+            return self.check_run(case)
         if case.source not in self.ran:
             raise lab.Unavailable(f"source case {case.source} did not run")
         tid = self.test_id(case.source or "")
         squidlog.best_record(tid)  # wait for the asynchronous logger
         records = squidlog.all_records(tid) + squidlog.all_records(tid + ".repeat")
-
-        def field_ok(rec: dict, name: str, want: Any) -> bool:
-            have = rec.get(name)
-            return have == want or (have is not None
-                                    and re.fullmatch(str(want), str(have)) is not None)
-
-        good = [r for r in records if all(field_ok(r, k, v) for k, v in case.fields.items())]
+        good = [r for r in records if self.fields_ok(r, case.fields)]
         shown = good[-1] if good else (records[-1] if records else None)
         observed = ("no log line" if shown is None else
                     ", ".join(f"{k}={shown.get(k)}" for k in case.fields))
         return bool(good), observed, squidlog.evidence(shown)
+
+    def check_run(self, case: Case) -> tuple[bool, str, str]:
+        """Every line of this run matching `where` must match `fields` (spec §13 T11.1).
+
+        The `seed` requests make sure the run has such lines even when the
+        scenario runs alone. Lines of cases that expect Squid's own error page
+        (reason `default`, e.g. T9.3) are not policy blocks and are left out.
+        """
+        tid = self.test_id(case.id)
+        seed_failures = []
+        for n, (actor, url, expect) in enumerate(case.seed, 1):
+            seed_id = f"{tid}.{n}"
+            seed = Case(id=case.id, actor=actor, url=url, expect=expect)
+            since = squidlog.mark()
+            observed = self.probe(seed, url, seed_id)
+            logged = squidlog.find_by_test_id(seed_id, since=since.lab)
+            if (not self.matches(seed, observed) or logged is None
+                    or (seed.reason and not self.fields_ok(logged, {**case.where, "policy": seed.reason}))):
+                seed_failures.append(f"seed {n}: {self.outcome_text(observed)}, {squidlog.evidence(logged)}")
+        self.ran.add(case.id)
+        if seed_failures:
+            return False, f"{len(seed_failures)} seed failures", "; ".join(seed_failures[:4])
+        prefix = self.run_id + "."
+        lines = [r for r in squidlog.iter_records()
+                 if (r["test_id"] or "").startswith(prefix)
+                 and self.fields_ok(r, case.where)]
+        checked = []
+        for line in lines:
+            source = self.case_of(line["test_id"])
+            if source and source.reason == "default" and not line["policy"]:
+                continue  # Squid's built-in error page has no lab policy annotation.
+            checked.append(line)
+        if not checked:
+            return False, "no matching log line in this run", "nothing to check"
+        bad = [r for r in checked if not self.fields_ok(r, case.fields)]
+        observed = f"{len(checked) - len(bad)}/{len(checked)} lines ok"
+        if bad:
+            return False, observed, "bad: " + ", ".join(
+                f"{r['test_id']} {r['method']} (missing policy evidence)"
+                for r in bad[:4])
+        policies: dict[str, int] = {}
+        for rec in checked:
+            policies[str(rec["policy"])] = policies.get(str(rec["policy"]), 0) + 1
+        return True, observed, "policy " + " ".join(f"{k}={v}" for k, v in sorted(policies.items()))
+
+    def check_secrets(self, case: Case) -> tuple[bool, str, str]:
+        """No log file may contain a credential or the auth header (spec §10.1, §13 T11.3)."""
+        files = sorted(p for p in LOG_DIR.rglob("*") if not p.is_symlink() and p.is_file())
+        if not files:
+            return False, "no log file under logs/", "nothing to check"
+        hits: list[str] = []
+        hit_count = 0
+        lines_checked = 0
+        for path in files:
+            open_log = gzip.open if path.suffix == ".gz" else open
+            name = unquote(str(path.relative_to(LOG_DIR)))
+            for value in case.forbidden:
+                name = name.replace(value, "[redacted]")
+            try:
+                with open_log(path, "rt", encoding="utf-8", errors="replace") as log:
+                    for number, line in enumerate(log, 1):
+                        lines_checked += 1
+                        decoded = unquote(line)
+                        header = AUTH_HEADER.search(decoded)
+                        credential = any(value in line or value in decoded for value in case.forbidden)
+                        if header or credential:
+                            hit_count += 1
+                            if len(hits) < 4:
+                                kind = "auth header" if header else "credential"
+                                hits.append(f"{name}:{number} ({kind})")
+            except (OSError, EOFError) as exc:
+                return False, "incomplete audit", f"{name}: {type(exc).__name__}"
+        self.ran.add(case.id)
+        observed = f"{hit_count} matching lines in {len(files)} files"
+        if not lines_checked:
+            return False, observed, "no log content to audit"
+        return not hits, observed, "; ".join(hits) if hits else f"{lines_checked} lines checked"
 
     def run_cmd(self, case: Case) -> tuple[bool, str, str]:
         if case.service in ("host", "labvm"):
@@ -189,6 +306,7 @@ class Runner:
     # --- driver ----------------------------------------------------------
     def run_case(self, case: Case, defaults: dict[str, Any]) -> Result:
         wanted = {**defaults, **case.state}
+        self.cases[case.id] = case
         handler = {"probe": self.run_probe, "repeat": self.run_repeat,
                    "probe_sample": self.run_sample, "logcheck": self.run_logcheck,
                    "cmd": self.run_cmd, "sni_probe": self.run_sni}[case.kind]
@@ -208,12 +326,16 @@ class Runner:
 
         # Group cases with the same state to limit reconfigures, keeping first-seen
         # order of the groups (S5 relies on its ICAP-down cases staying last, spec §7).
-        # Log checks run last, once the cases they inspect have been executed.
-        direct = [c for c in cases if c.kind != "logcheck"]
+        # Log checks (and cases marked run_last) run last, in list order, once the
+        # cases they inspect have been executed.
+        def last(case: Case) -> bool:
+            return case.kind == "logcheck" or case.run_last
+
+        direct = [c for c in cases if not last(c)]
         order = list(dict.fromkeys(key(c) for c in direct))
         direct.sort(key=lambda c: order.index(key(c)))
         done = {c.id: self.run_case(c, defaults)
-                for c in direct + [c for c in cases if c.kind == "logcheck"]}
+                for c in direct + [c for c in cases if last(c)]}
         return [done[c.id] for c in cases]
 
 
@@ -253,6 +375,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"run_all: no scenario module for {', '.join(unknown)} "
               f"(available: {', '.join(scenarios) or 'none'})", file=sys.stderr)
         return 2
+    wanted.sort(key=lambda name: name == "S11")  # the run-wide audit follows all selected scenarios
     selected = {s: ([c for c in scenarios[s][0]
                      if args.priority == "all" or c.priority == args.priority], scenarios[s][1])
                 for s in wanted}

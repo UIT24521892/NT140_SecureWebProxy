@@ -328,6 +328,12 @@ Quy tắc chi tiết nằm trong `CLAUDE.md`. Phía người dùng cần làm:
 - **TV3:** thuyết minh antivirus, danh sách chặn, log và đánh giá; rà soát bảng kết quả và giới hạn được trình bày.
 - **Cả nhóm:** tập câu hỏi bảo vệ, rà soát báo cáo/slide/video và kiểm tra cách bàn giao kết quả theo yêu cầu môn học. Giữ kết quả thô trong gói nộp riêng theo quy định; không đưa dữ liệu đã gitignore lên repo ngoài ý muốn.
 
+**Điều chỉnh ngày 16/12 (lịch 4 ngày cuối, TV1 chốt):**
+- **16/12, trên arm64 (TV1 cùng Claude):** `make test` đầy đủ, `make bench` B1–B8, capture TLS-6 (HTTP, splice, bump, ICAP, ICAP bắt EICAR), nghiệm thu dashboard, `make summary`; viết DOC-1 (`architecture.md`, `policy-matrix.md`, `demo-runbook.md`), sau đó DOC-3 (`scenarios.md`, `report/outline.md`). Tài liệu do agent soạn phải được rà soát lại trước khi commit.
+- **17/12:** mọi việc trên amd64 (nghiệm thu PR #10 từ clone sạch, `make test`, `make bench`, `make summary`, `make eval-fp`), slide, Auth-Key URLhaus (TV1 tự thêm vào `.env`, không commit).
+- **18/12 tối:** đóng băng code. Cải tiến demo INF-7, INF-8 (§6.1) chỉ làm khi các task chặn việc nộp đã xong.
+- Ảnh chụp Wireshark (DoD TLS-6) do người chụp từ pcap và hướng dẫn trong `captures/*.tshark.txt`.
+
 **Mốc M6 — Sẵn sàng nộp:** đủ repo, báo cáo, slide, video và kết quả cuối; các thành viên hiểu và giải thích được cả luồng hoạt động chung lẫn phần mình thực hiện.
 
 ### 5.10 Việc nào cần chờ nhau, việc nào có thể làm trước?
@@ -365,6 +371,8 @@ Cột “DoD” là điều kiện để coi task là xong. Ngoài điều kiệ
 | DOC-1 | `docs/architecture.md` (Mermaid), `policy-matrix.md`, `demo-runbook.md` | §16 | POL-3 | Đã được 1 người review |
 | INF-5 | *(Stretch)* OpenLDAP, giữ nguyên tên `grp_*` | §4, §14 | POL-6 | S2 vẫn PASS |
 | INF-6 | *(Tùy chọn)* GitHub Actions: shellcheck, py_compile, build image squid, `squid -k parse` | — | INF-3 | CI xanh |
+| INF-7 | *(Cải tiến demo, chỉ làm sau khi xong các task chặn việc nộp)* Kịch bản demo bằng Firefox trên host với site thật. Profile Firefox riêng: proxy `127.0.0.1:3128`, import 2 CA, tắt DoH (`network.trr.mode=5`). Các cảnh: `alice`/`admin1` với `instagram.com`, `x.com`, `roblox.com` ở `worktime` always/never; so sánh cert bump (Instagram) và splice (`vietcombank.com.vn` trong `nobump.txt`); domain cờ bạc thật chọn offline, chỉ có trong `ut1_gambling` (không có trong list đứng trước, ví dụ `ut1_phishing`; ứng viên đã kiểm 16/12: `pokerstars.com`, `888casino.com`), ghi đè DNS bằng `extra_hosts` của service `squid` trỏ về testweb `172.30.0.50` (Squid đọc `/etc/hosts` theo `hosts_file` mặc định) để không truy vấn DNS hay kết nối tới site thật (CLAUDE.md §7); Firefox tắt DNS prefetch (`network.dns.disablePrefetch=true`). Chỉ alice demo cờ bạc. Không đăng nhập tài khoản thật, không mở nội dung cờ bạc. Ghi vào `docs/demo-runbook.md` | §5.3, §6 | DOC-1 | Chạy thử đủ cảnh trên arm64, có ảnh chụp; ghi rõ cảnh nào không chạy (HSTS, pinning, mạng); domain cờ bạc ra trang chặn `reason=gambling`; capture Wireshark lúc demo cờ bạc (interface host và `wan` qua `sniffer`) cho thấy 0 truy vấn DNS và 0 kết nối tới domain/IP thật; `make test P=P0` không đổi sau khi sửa compose |
+| INF-8 | *(Cải tiến demo, sau INF-7)* Service `guest-browser`: Firefox GUI (`lscr.io/linuxserver/firefox`, ghim tag, đã kiểm có arm64 và amd64) gắn vào `lan_guest`, profile `demo` để không chạy cùng `make test`. Chỉ tin Lab Public Root CA, **không** cài Proxy CA (khác spec §14 mục 2, vì đóng vai BYOD). Enterprise policy khóa proxy `10.20.0.10:3128`; xử lý đường ra Internet trực tiếp của mạng dùng để mở giao diện | §2, §5.3, §14 mục 2 | INF-7 | Squid thấy đúng guest (không auth, có delay pool); HTTP social → trang chặn `social`; HTTPS social → lỗi chứng chỉ (T1.5 [L]); có lệnh chứng minh không đi thẳng ra Internet được; `make test P=P0` không đổi; chạy trên arm64 và amd64; sửa spec §14 mục 2 sau khi nhóm đồng ý |
 
 ### 6.2 TV2 — Website thử nghiệm, HTTPS và chống vượt proxy (TLS)
 
@@ -386,7 +394,7 @@ Cột “DoD” là điều kiện để coi task là xong. Ngoài điều kiệ
 | ID | Việc | Spec | Phụ thuộc | DoD |
 |---|---|---|---|---|
 | THR-2 | `tests/run_all.py`, `tests/lib/` (model Case, quản lý state, lấy evidence từ log, ghi CSV/MD), `s00_smoke.py`; tuần 1 kiểm tra phần khung, bổ sung kiểm tra antivirus khi có THR-4 | §11, §13 S0 | TLS-2; THR-4 để chạy đủ S0 (có thể mock probe trước) | `make test S=S0` sinh `results/latest/results.md`; đủ S0 đạt trước M2 |
-| THR-3 | `60-logging.conf` (logformat `lab`, TSV, 16 trường), parser log dùng chung trong `tests/lib` | §10.1 | INF-3 | Runner tìm được dòng log theo `X-Lab-Test-Id` |
+| THR-3 | `60-logging.conf` (logformat `lab`, TSV, 17 trường), parser dùng chung đọc được cả log cũ 16 trường | §10.1 | INF-3 | Runner tìm được dòng log theo `X-Lab-Test-Id` |
 | THR-4 | Service clamav (kiểm tra arm64, có fallback), image icap (`virus_scan` + `clamd_mod`), `icap.conf.tmpl`, `set-icap.sh`, template VIRUS_FOUND, module `s05` | §7, §13 S5 | INF-3, TLS-9 | S5 PASS (gồm cả các case `[L]` và fail-closed/fail-open) trên 2 kiến trúc |
 | THR-5 | `update_feeds.py` (URLhaus, OpenPhish, UT1, chuẩn hóa, snapshot, thống kê), `14-dryrun.conf`, module `s03` | §12, §13 S3 | POL-2, THR-2 | `make feeds` ra file không rỗng. S3, T4.5, T4.6 PASS |
 | THR-6 | Module `s04`, `s11`; dùng bản thống kê log tối thiểu của THR-7 để kiểm tra audit | §13 S4, S11 | POL-3, THR-3 | S4 (phần local), S11 PASS |

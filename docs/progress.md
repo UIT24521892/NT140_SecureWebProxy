@@ -5,51 +5,49 @@
 > - **Ghi đè** trạng thái hiện tại, không viết nhật ký. Lịch sử xem bằng `git log`.
 > - Mỗi track chỉ sửa section của mình. Section “Chung” do TV1 cập nhật.
 
-**Milestone hiện tại:** M1 đạt trên arm64; M2 (chức năng chính) đạt trên arm64 trừ T1.5 đang chờ quyết định. **Chưa có lần chạy amd64 nào cho bản ghép này.**
-**Cập nhật lần cuối:** 2026-11-11, Claude trên máy TV1 (arm64): ghép PR #3 + POL-1, làm THR-2, THR-4, POL-2..6.
+**Milestone hiện tại:** M1 đạt trên arm64; đang chạy nước rút M6 (nộp 20/12, lịch ở plan §5.9 "Điều chỉnh ngày 16/12"). `make test` đầy đủ arm64 16/12: 89 case, 0 FAIL, 0 SKIP. Còn toàn bộ amd64.
+**Cập nhật lần cuối:** 2026-12-16 (khuya), Claude/TV1 trên `feat/thr-7`: xong test đầy đủ, bench, capture, summary trên arm64; DOC-1/DOC-3 đã soạn và Fable duyệt, chưa commit.
 
 ## Chung
 - Môi trường: TV1 dùng Docker Desktop trên Mac M2 (arm64). Hướng dẫn chạy ở `README.md`; phần Windows/Linux chưa ai xác nhận.
-- `main` có INF-1..3, THR-3, và PR #3 (TLS-1/2/3/4/5/6/7/9, DOC-2). PR #1 (POL-1) còn mở.
-- **Nhánh làm việc `wip/m2-integration` (tách từ `main`, toàn bộ CHƯA COMMIT):** POL-1 (áp từ nhánh PR #1) + sửa dryrun + THR-2 + THR-4 + POL-2..6. Cần tách commit/PR theo task trước khi merge.
-- `make up`: 6 service chạy (squid, icap, clamav, testweb `healthy`; 2 client `Up`). Profile chưa bật: `dashboard`, `capture`, `p2`.
-- `make test` (arm64, 11/11): **74 case: 63 PASS, 10 PASS (limitation), 1 FAIL (T1.5), 0 SKIP**. Có module S0, S1, S2, S5, S6, S7, S8, S9, S10. Chưa có S3, S4, S11.
-- Câu hỏi mở (`docs/open-questions.md`): #1 fail-open làm bẩn cache; #2 T1.5 guest HTTPS bị chặn ra `TLS_ERROR`.
-- `squid -k parse`: không ERROR/FATAL; 1 WARNING `empty ACL threat_ips` khi feed rỗng (đã giải thích ở verify-log).
+- `main` có INF-1..3, POL-1..6, TLS-1..7/9, THR-2..4, DOC-2 (PR #1–#9 đã merge).
+- Bản ghép THR-5/6/7 + sửa feed FATAL đã commit `e27a1ee` và push lên `feat/thr-7` (PR #10). Đã thêm 2 bản sửa review (`3b9c487`, `9dff89c`). Chờ TV3 review, nghiệm thu amd64 (17/12) và nhóm duyệt spec.
+- Câu hỏi mở #1: fail-open làm bẩn cache (đề xuất: ghi là giới hạn, không sửa). #2: phương án A, T1.5/T4.3 đạt `PASS (limitation)` trên arm64. #3: có bằng chứng virus trong `results/20261216-235441/log_summary.md` (49), có thể đóng.
+- `squid -k parse`: 0 ERROR/FATAL/WARNING sau khi URLhaus chạy được (Auth-Key trong `.env`, tài khoản abuse.ch đã xác nhận email): malware 1090, threat_ips 6352.
+- `results/feeds_stats.json` của `make feeds` 22:23 bị ghi đè khi chạy `--only urlhaus` (script ghi lại toàn bộ file; báo TV3). Chạy lại `make feeds` đầy đủ khi cần số liệu từng nguồn.
 
 ## Track INF/POL (TV1, arm64)
-- Xong trên `main`: INF-1, INF-2, INF-3.
-- Xong trên nhánh làm việc, chưa commit, đã kiểm arm64:
-  - POL-1: auth + nhóm (T1.8, T2.1, T2.2 PASS).
-  - POL-2: `policy/lists/local/*.txt`, `conf.d/11-acl-lists.conf`, `13-acl-misc.conf` (đúng tên ACL spec §5.2).
-  - POL-3: `40-access.conf` đúng thứ tự §5.4 (có `!dryrun` trước 2 rule `dst`), `41-reply-access.conf`, `70-errors.conf`, trang chặn sinh từ `errors/ERR_LAB.tmpl` + `reasons.tsv`.
-  - POL-4: `scripts/set-worktime.sh`, `make worktime` (T2.4–T2.8 PASS).
-  - POL-5: `50-cache.conf`, `templates/delay.conf.tmpl` (S10 4/4 PASS).
-  - POL-6: `s01`, `s02`, `s06`, `s10`. S2 10/10, S6 8/8, S10 4/4, S1 7/8.
-- Sửa dryrun: request `X-Lab-Dryrun` không còn gây tra DNS (verify-log 11/11); `conf.d/14-dryrun.conf` thuộc THR-5, tạo sớm.
-- Bước tiếp: quyết T1.5 (open-questions #2); DOC-1; nghiệm thu amd64; review/merge.
-- Blocker: cần người chạy amd64 và review theo plan §4.
+- Xong trên `main`: INF-1..3, POL-1..6 (PR #1, #4, #7, #8). T1.5/T4.3 đạt theo phương án A (P0 16/12).
+- Thứ tự việc còn lại (chốt 16/12): **làm hết task chặn việc nộp trước**, sau đó mới tới cải tiến.
+  1. Xong 16/12 (arm64): `make test` đầy đủ, `make bench` (`results/bench/20261216-232159-1ca32a`), 5 capture trong `captures/`, dashboard 7890/7891, `make summary`, URLhaus. Đã soạn `docs/architecture.md`, `policy-matrix.md`, `demo-runbook.md`, `scenarios.md`, `report/outline.md` (Fable duyệt: đạt sau sửa); chờ commit. Runbook chưa tập.
+  2. 17/12: PR #10 trên amd64 (TV2/TV3), slide. Chờ TV3 review (`scenarios.md`, `outline.md` thuộc track THR), nhóm duyệt spec §12.2. Báo TV2: `s08_selective.py:20` `SUPPORT_CASES` T1.5 còn mong `BLOCK`.
+  3. Ảnh Wireshark (TV1 tự chụp), báo cáo cuối, video, gói bằng chứng. `slide/` không commit.
+  4. 18/12 tối: đóng băng code.
+  5. Cải tiến demo, chỉ khi 1–4 xong: INF-7 (Firefox host, site thật; domain cờ bạc thật ghi đè DNS bằng `extra_hosts` về testweb, capture chứng minh 0 DNS/kết nối ra ngoài), INF-8 (`guest-browser` trong `lan_guest`). Xem plan §6.1.
+- Blocker: amd64 và review PR #10.
 
 ## Track TLS (TV2, amd64)
 - Đã merge PR #3: TLS-1/2/3/4/5/6/7/9, DOC-2. TLS-8 (stretch) chưa làm.
 - Gác cổng arm64 (Claude, 11/11): unit test `tests/tls` 9 OK; 3 mode đổi được; `scripts/test_tls.py` 18/25 giống amd64. Sau khi ghép POL: S7 8/8, S8 9/9, S9 8/8 qua runner chung.
-- Việc còn lại đề xuất cho TV2: bỏ `scripts/test_tls.py`, `tls_support.py`, target `test-tls` (trùng với `tests/run_all.py`); xem lại `docs/trung-handoff.md` (ngoài spec §16, nội dung đã cũ); `/` của testweb đang có `Cache-Control: public` (spec §8 không yêu cầu); chạy `make bench` đủ B1–B8 khi cache và ICAP đã có.
+- TLS-7: B7/B8 dùng TLS_MODE=bump và kiểm bằng chứng TLS/ICAP. Các mẫu cũ lưu ở worktree dùng để đối chiếu. Cần chạy lại benchmark đủ B1–B8 với cache và ICAP.
 - Blocker: —
 
 ## Track THR (TV3, amd64)
-- THR-3: merge ở PR #2 (tự merge, chưa review). TV1 review 12/11 yêu cầu sửa parser; đang sửa ở nhánh `thr/THR-3-parser-fix`:
-  - `test_id` gộp `T.X,%20T.X` (HTTP gửi cả `-H` và `--proxy-header`) → chuẩn hóa về `T.X`.
-  - `mark()` + tham số `since` (`records_for`, `find_by_test_id`, `connection_records`, `all_records`, `best_record`, CLI `--since`) để không lấy dòng log của lần chạy trước.
-  - Unit test `python3 tests/lib/test_squidlog.py`: 12 OK (bản cũ: 4 FAIL, 6 ERROR). Chưa chạy lab amd64.
-  - Còn phải kiểm trên amd64: quyền đọc log (umask, review mục 5), lệnh nghiệm thu của TV1.
-- THR-2, THR-4: đã merge (PR #5, #6). Runner chưa dùng `since` (đã có run id riêng mỗi lần chạy); dùng khi làm T11.1 (THR-6).
-- Chưa làm: THR-5 (feed, S3), THR-6 (S4, S11), THR-7 (log summary, goaccess), THR-8, DOC-3.
-- Câu hỏi mở: #3 nguồn dữ liệu đếm virus cho §10.2.
-- Blocker: chưa chạy được lab trên máy amd64 (WSL đang là WSL 1).
+- THR-5/8: cập nhật feed theo từng nguồn, giữ bản tốt khi nguồn lỗi, dùng dryrun cho S3 và đánh giá Tranco offline. Thiếu Auth-Key thì URLhaus giữ bản cũ, T4.6 có thể SKIP.
+- THR-6: ghép S4 và S11. T1.5/T4.3 kiểm TLS_ERROR [L] và log chặn đúng policy. S11 kiểm từng seed và che credential khi báo lỗi.
+- THR-7: dashboard 7890/7891. Summary đọc verdict ICAP ở trường 17, hỗ trợ log 16 trường, tách forced bump và tính revalidation trong mẫu số cache.
+- Sửa 05/12 (TV1/Claude, file của THR-5, cần TV3 review): bản ghép bỏ khử trùng chéo file nên `make feeds` làm Squid FATAL (OpenPhish `x` + UT1 `.x` cùng ACL). Đã khôi phục theo `ACL_FILES`/`COVERERS`, dựng lại từ `feeds/raw.d/`, chặn trước khi ghi nếu xung đột ở `local/`, rollback khi parse lỗi; test `tests/lib/test_update_feeds.py`. Xem verify-log 05/12. Spec §12.2 còn ghi "trong cùng file": cần nhóm duyệt sửa.
+- Sửa 16/12 (trên `feat/thr-7`, PR #10, cần TV3 review): xung đột feed-vs-feed trong `update_feeds.py` chỉ giữ lại file liên quan, không chặn mọi nguồn; `probe_sample` bỏ host đã khớp ACL đứng trước (`tests/lib/sample_filter.py`). Mô tả PR #10 đã sửa theo plan §4.1.
+- Còn nghiệm thu: dashboard real-time, benchmark B1–B8, mọi thứ trên amd64. DOC-3 ngoài phạm vi.
 
 ## Kết quả test gần nhất
 | Ngày | Arch | Lệnh | Kết quả |
 |---|---|---|---|
+| 2026-12-16 | arm64 | `update_feeds.py --only urlhaus`; `make test`; `make summary` | urlhaus ok 1090 domain + 6352 IP, parse 0 WARNING. **89 case: 76 PASS, 13 [L], 0 FAIL, 0 SKIP** (`results/20261216-235441`, chốt arm64). Summary 2090 request, virus 49 |
+| 2026-12-16 | arm64 | `make test` (chưa có URLhaus); `make bench`; 5 capture | 89: 75 PASS, 13 [L], 1 SKIP (T4.6) (`20261216-231531`). Bench B1–B8 16/16 PASS |
+| 2026-12-16 | arm64 | `make up`; `make feeds`; `make test S=S3/S4`; `make test P=P0`; `make lint`; `unittest discover -s tests/lib` | Feed: ut1:malware error (archive không có member `malware/domains`), urlhaus SKIP, parse 0 ERROR/FATAL. S3 4/4; S4 5 + 2 [L] + 1 SKIP (T4.6). P0 63: 52 PASS, 11 [L], 0 FAIL. Lint đạt; `tests/lib` 44 OK |
+| 2026-12-05 | arm64 | `make up`; `make feeds`; restart squid; `make test S=S3/S4/S5/S11`; `make test P=P0`; `make lint`; `unittest discover -s tests/lib` | S3 4/4, S4 5 PASS + 2 [L] + 1 SKIP (T4.6, thiếu Auth-Key), S5 8 + 5 [L], S11 3/3. P0 63 case: 52 PASS, 11 PASS (limitation), 0 FAIL, 0 SKIP. Lint đạt; `tests/lib` 32 OK |
+| 2026-12-04 | offline | `python3 -m unittest discover -s tests/lib`; `python3 tests/tls/test_probe.py`; `python3 tests/tls/test_pki.py`; `python3 tests/run_all.py --list --priority P0` | 32 test offline PASS. Runner liệt kê 63 case P0. Log 600 dòng đọc được 444 request và 30 forced bump. `test_testweb` cần CA và mạng Docker của lab |
 | 2026-11-11 | arm64 | `make init`; `make up`; `make test`; `make test P=P0`; `squid -k parse`; `make lint` | 74 case: 63 PASS, 10 PASS (limitation), 1 FAIL (T1.5), 0 SKIP. Lint đạt (16 `.sh`, 24 `.py`) |
 | 2026-11-09 | amd64 | PR #3 trên clone sạch (TV2/Codex) | `scripts/test_tls.py` 18/25 trước khi có POL |
 | 2026-11-09 | arm64 | POL-1: auth HTTP/HTTPS, log THR-3, cô lập mạng | 31/31 kiểm tra độc lập đạt |

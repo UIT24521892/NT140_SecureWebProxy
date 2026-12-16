@@ -1,6 +1,6 @@
 """Parser for Squid's `lab` access log (spec §10.1). Owner: THR-3.
 
-access_lab.log is TAB-separated with 16 fields, in the order of FIELDS.
+access_lab.log is TAB-separated in the order of FIELDS. Older logs omit the last field.
 Squid writes "-" for an empty field; parse_line() turns that into None.
 
 Import: the repo root must be on sys.path. tests/run_all.py does this itself
@@ -34,8 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-# Order must match `logformat lab` in docker/squid/conf/conf.d/60-logging.conf.
-FIELDS = (
+# The legacy fields are a stable prefix of `logformat lab`.
+LEGACY_FIELDS = (
     "timestamp",   # 1  %{%Y-%m-%dT%H:%M:%S}tl.%03tu
     "duration_ms", # 2  %tr
     "client_ip",   # 3  %>a
@@ -53,6 +53,7 @@ FIELDS = (
     "test_id",     # 15 %{X-Lab-Test-Id}>h
     "hierarchy",   # 16 %Sh
 )
+FIELDS = (*LEGACY_FIELDS, "icap_infection")
 INT_FIELDS = ("duration_ms", "status", "bytes")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -61,7 +62,7 @@ DEFAULT_LOG = Path(os.environ.get("LAB_ACCESS_LOG",
 
 
 class LogFormatError(ValueError):
-    """A line does not have the 16 fields of the `lab` format."""
+    """A line does not have the fields of either supported `lab` format."""
 
 
 # For plain HTTP a client that sends the id both with -H and --proxy-header
@@ -112,8 +113,8 @@ def _lines(path: Path, since: int = 0) -> Iterator[str]:
 
 def parse_line(line: str) -> dict:
     parts = line.rstrip("\r\n").split("\t")
-    if len(parts) != len(FIELDS):
-        raise LogFormatError(f"expected {len(FIELDS)} fields, got {len(parts)}: {line!r}")
+    if len(parts) not in (len(LEGACY_FIELDS), len(FIELDS)):
+        raise LogFormatError(f"expected {len(LEGACY_FIELDS)} or {len(FIELDS)} fields, got {len(parts)}")
     rec: dict = {}
     for name, raw in zip(FIELDS, parts):
         value = None if raw in ("", "-") else raw
@@ -165,6 +166,17 @@ def find_by_test_id(test_id: str, path: Path = DEFAULT_LOG,
 TLS_TRACE = DEFAULT_LOG.parent / "access_tls.log"
 
 
+def trace_records(path: Path = TLS_TRACE, since: int = 0) -> Iterator[tuple[dict, str]]:
+    """Yield lab records with the appended client port, in write order."""
+    for line in _lines(path, since):
+        record, separator, port = line.rstrip("\r\n").rpartition("\t")
+        if separator:
+            try:
+                yield parse_line(record), port
+            except LogFormatError:
+                continue
+
+
 def mark(lab_path: Path = DEFAULT_LOG, tls_path: Path | None = None) -> LogMark:
     """Current log sizes; pass as `since` to ignore lines written before now."""
     return LogMark(_size(lab_path), _size(tls_path or TLS_TRACE))
@@ -180,11 +192,7 @@ def connection_records(test_id: str, path: Path | None = None,
     """
     path = path or TLS_TRACE
     test_id = normalize_test_id(test_id) or test_id
-    parsed: list[tuple[dict, str]] = []
-    for line in _lines(path, since):
-        parts = line.rstrip("\r\n").split("\t")
-        if len(parts) == len(FIELDS) + 1:
-            parsed.append((parse_line("\t".join(parts[:-1])), parts[-1]))
+    parsed = list(trace_records(path, since))
     anchors = [i for i, (rec, _) in enumerate(parsed) if rec["test_id"] == test_id]
     if not anchors:
         return []
@@ -234,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--since", type=int, default=0, metavar="BYTES",
                     help="only read lines written after this byte offset")
     ap.add_argument("--check", action="store_true",
-                    help="fail if any line does not have 16 fields")
+                    help="fail if any line has an unsupported field count")
     args = ap.parse_args(argv)
 
     if args.check:
@@ -245,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         except LogFormatError as exc:
             print(f"FAIL: {exc}", file=sys.stderr)
             return 1
-        print(f"OK: {n} lines, all with {len(FIELDS)} fields ({args.log})")
+        print(f"OK: {n} lines with a supported lab format ({args.log})")
         return 0
 
     recs = (records_for(args.test_id, args.log, args.since) if args.test_id

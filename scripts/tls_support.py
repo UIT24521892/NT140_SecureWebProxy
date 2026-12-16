@@ -6,9 +6,13 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tests.lib import lab, squidlog  # noqa: E402
 
 
 def compose(*args: str, check: bool = True, stdin: str | None = None,
@@ -52,9 +56,9 @@ def current_mode() -> str:
 def switch_mode(mode: str, persist: bool = False) -> None:
     if mode not in ("splice", "bump", "selective"):
         raise ValueError("TLS mode must be splice|bump|selective")
+    offset = lab.cache_log_offset()
     compose("exec", "-T", "squid", "/usr/local/lib/nt140/switch-tls.sh", mode)
-    # Give the asynchronous reload a settling period. Probes use fresh connections.
-    time.sleep(0.5)
+    lab.wait_squid_ready(offset)
     if persist:
         set_env("TLS_MODE", mode)
 
@@ -85,41 +89,19 @@ def probe(actor: str, url: str, test_id: str, options: list[str] | None = None,
 
 
 def log_record(test_id: str, timeout: float = 2) -> dict | None:
-    # Load by file path so an unrelated installed `tests` package cannot shadow ours.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("nt140_squidlog", ROOT / "tests/lib/squidlog.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     deadline = time.monotonic() + timeout
     best = None
     while True:
-        records = module.records_for(test_id)
+        records = squidlog.records_for(test_id)
         if records:
             best = records[-1]
             if best["result"] != "NONE_NONE":
                 return best
-        trace = ROOT / "logs/squid/access_tls.log"
-        if trace.exists():
-            parsed = []
-            with trace.open(encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    fields = line.rstrip("\r\n").split("\t")
-                    if len(fields) == 17:
-                        record = module.parse_line("\t".join(fields[:16]))
-                        parsed.append((record, fields[16]))
-            anchors = [(index, (record["client_ip"], port)) for index, (record, port)
-                       in enumerate(parsed) if record["test_id"] == test_id]
-            for index, connection in reversed(anchors):
-                matches = [record for record, port in parsed[index:]
-                           if (record["client_ip"], port) == connection]
-                completed = [record for record in matches if record["result"] != "NONE_NONE"]
-                if completed:
-                    result = dict(completed[-1])
-                    # Keep the raw missing test_id intact; expose how it was joined.
-                    result["matched_test_id"] = test_id
-                    result["evidence_source"] = "access_tls.log; joined on client IP + port"
-                    return result
+        matches = squidlog.connection_records(test_id)
+        completed = [record for record in matches if record["result"] != "NONE_NONE"]
+        if completed:
+            return {**completed[-1], "matched_test_id": test_id,
+                    "evidence_source": "access_tls.log; joined on client IP + port"}
         if time.monotonic() >= deadline:
             return best
         time.sleep(0.1)

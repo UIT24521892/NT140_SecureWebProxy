@@ -166,6 +166,8 @@ Kết quả `make ps` đúng là có đủ **6 service**:
 
 `goaccess`, `sniffer`, `tcpecho` không xuất hiện là bình thường vì chúng thuộc profile chưa bật.
 
+Để mở dashboard, chạy `docker compose --profile dashboard up -d goaccess`, rồi mở `http://127.0.0.1:7890`. Nếu truy cập qua SSH tunnel, forward cả cổng 7890 (HTML) và 7891 (WebSocket). [Spec §2.2](spec.md#22-networks)
+
 ### Bước 4: Xác nhận lab chạy đúng
 
 Cách nhanh nhất là chạy bộ test tự động:

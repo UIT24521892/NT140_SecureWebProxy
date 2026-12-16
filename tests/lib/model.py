@@ -10,6 +10,9 @@ PRIORITIES = ("P0", "P1", "P2")
 
 PASS, PASS_LIMITATION, FAIL, SKIP = "PASS", "PASS (limitation)", "FAIL", "SKIP"
 
+# logcheck source meaning "every log line whose test id belongs to this run" (spec §13 T11.1).
+RUN_SCOPE = "*"
+
 # Default state of every scenario (spec §11). A module may override it with DEFAULT_STATE.
 DEFAULT_STATE: dict[str, Any] = {
     "tls": "selective", "worktime": "never", "icap_bypass": "off", "icap_running": True,
@@ -60,8 +63,12 @@ class Case:
     min_speed: float | None = None    # probe: bytes/s bounds on the `speed` field
     max_speed: float | None = None
     # logcheck
-    source: str | None = None         # id of the case whose log line is checked
-    fields: dict[str, Any] = field(default_factory=dict)  # log field -> value or regex
+    source: str | None = None         # id of the case whose log line is checked, or RUN_SCOPE
+    fields: dict[str, Any] = field(default_factory=dict)  # probe/logcheck: log field -> value or regex
+    where: dict[str, Any] = field(default_factory=dict)   # RUN_SCOPE: lines that must match `fields`
+    seed: list[tuple[str, str, str]] = field(default_factory=list)  # RUN_SCOPE: actor, URL, expected outcome
+    forbidden: list[str] = field(default_factory=list)  # strings that no file under logs/ may contain
+    run_last: bool = False            # run after the other cases of the scenario (logcheck always does)
     # cmd
     service: str | None = None        # compose service, or "host" to run on the lab host
     command: list[str] = field(default_factory=list)
@@ -90,6 +97,7 @@ class Case:
             problems.append(f"priority={self.priority!r}")
         if self.actor is not None and self.actor not in ACTORS:
             problems.append(f"actor={self.actor!r}")
+        problems += [f"seed actor={a!r}" for a, _, _ in self.seed if a not in ACTORS]
         if self.kind in ("probe", "probe_sample", "sni_probe") and self.expect not in OUTCOMES:
             problems.append(f"expect={self.expect!r}")
         for key, value in self.state.items():
@@ -109,7 +117,13 @@ class Case:
     @property
     def expected_text(self) -> str:
         if self.kind == "logcheck":
-            return "log " + ", ".join(f"{k}={v}" for k, v in self.fields.items())
+            if self.forbidden:
+                return "no proxy auth header or lab credentials in logs/"
+            text = "log " + ", ".join(f"{k}={v}" for k, v in self.fields.items())
+            if self.source == RUN_SCOPE:
+                cond = ", ".join(f"{k}={v}" for k, v in self.where.items()) or "any"
+                text = f"every line of this run with {cond}: {text}"
+            return text
         if self.kind == "cmd":
             parts = ["exit!=0" if self.nonzero else "exit=0"]
             if self.contains:
@@ -126,6 +140,8 @@ class Case:
             text += f", issuer~{self.expect_issuer}"
         if self.policy:
             text += f", log policy={self.policy}"
+        if self.kind == "probe" and self.fields:
+            text += ", log " + ", ".join(f"{key}={value}" for key, value in self.fields.items())
         if self.kind == "probe_sample":
             text += f" >= {self.min_rate:.0%} of {self.sample}"
         return text

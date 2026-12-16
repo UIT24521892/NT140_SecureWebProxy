@@ -1,13 +1,17 @@
 """Docker Compose helpers and lab state management (spec §11). Owner: THR-2."""
 from __future__ import annotations
 
+import os
+import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROBE = REPO_ROOT / "tests" / "probe" / "probe.sh"
 SNI_PROBE = REPO_ROOT / "tests" / "probe" / "sni_probe.py"
+CACHE_LOG = REPO_ROOT / "logs" / "squid" / "cache.log"  # bind mount (spec §10.1)
 
 # State key -> (script that applies it, task that delivers the script).
 STATE_SCRIPTS = {
@@ -69,6 +73,36 @@ def squid_has_rule(reason: str) -> bool:
     return out.returncode == 0
 
 
+def cache_log_offset() -> tuple[int, int, int] | None:
+    """Identity and byte offset of the current Squid log before reconfigure."""
+    try:
+        info = CACHE_LOG.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size
+
+
+def wait_squid_ready(offset: tuple[int, int, int] | None, timeout: float = 120) -> None:
+    """Wait for Squid to reopen port 3128 after its latest reconfigure marker."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with CACHE_LOG.open("rb") as log:
+                info = os.fstat(log.fileno())
+                if offset and offset[:2] == (info.st_dev, info.st_ino) and offset[2] <= info.st_size:
+                    log.seek(offset[2])
+                text = log.read().decode("utf-8", "replace")
+            _, marker, after = text.rpartition("Reconfiguring Squid Cache")
+            if marker and re.search(r"Accepting [^\n]*HTTP[^\n]* connections at [^\n]*local=[^\n ]+:3128\b", after):
+                return
+        except FileNotFoundError:
+            pass  # Squid may be recreating the log.
+        except OSError as exc:
+            raise RuntimeError(f"cannot read Squid readiness from {CACHE_LOG}: {exc.strerror}") from exc
+        time.sleep(0.25)
+    raise RuntimeError(f"squid did not confirm that port 3128 reopened within {timeout:.0f}s (see {CACHE_LOG})")
+
+
 class StateManager:
     """Applies tls / worktime / icap state and restores the defaults afterwards."""
 
@@ -81,8 +115,6 @@ class StateManager:
             if self.current.get(key, object()) == value:
                 continue
             self._set(key, value)
-            self.current[key] = value
-            self.touched.add(key)
 
     def restore(self, defaults: dict[str, Any]) -> list[str]:
         """Put back the defaults for every key this run changed. Returns errors."""
@@ -91,12 +123,21 @@ class StateManager:
             if key in defaults and self.current.get(key) != defaults[key]:
                 try:
                     self._set(key, defaults[key])
-                    self.current[key] = defaults[key]
-                except (Unavailable, RuntimeError, subprocess.SubprocessError) as exc:
+                except (Unavailable, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     errors.append(f"restore {key}={defaults[key]}: {exc}")
         return errors
 
     def _set(self, key: str, value: Any) -> None:
+        reloads = key != "icap_running" or bool(value)
+        offset = cache_log_offset() if reloads else None
+        self.touched.add(key)
+        self.current.pop(key, None)
+        self._set_now(key, value)
+        if reloads:
+            wait_squid_ready(offset)
+        self.current[key] = value
+
+    def _set_now(self, key: str, value: Any) -> None:
         if key == "icap_running":
             self._icap_running(bool(value))
             return
@@ -117,4 +158,6 @@ class StateManager:
             raise RuntimeError(f"icap {'start' if up else 'stop'} failed: {out.stderr.strip()}")
         if up:
             # Squid may keep the service marked down for icap_service_revival_delay (spec §7).
-            exec_in("squid", ["squid", "-k", "reconfigure"])
+            reload = exec_in("squid", ["squid", "-k", "reconfigure"])
+            if reload.returncode != 0:
+                raise RuntimeError(f"squid reconfigure failed: {reload.stderr.strip()}")

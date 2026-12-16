@@ -48,8 +48,8 @@ worktime: ## Switch work hours ACL: MODE=real|always|never
 icap-bypass: ## ICAP fail-open/closed: MODE=on|off
 	@scripts/set-icap.sh $(MODE)
 
-feeds: ## Download and normalise threat feeds, then reload squid
-	$(call todo,THR-5)
+feeds: ## Download and normalise threat feeds, then check and reload squid
+	$(PYTHON) scripts/update_feeds.py
 
 test: ## Run tests (S=S5 for one scenario, P=P0 for a priority)
 	@if [ ! -f tests/run_all.py ]; then echo "not implemented yet (THR-2), see plan.md §6" >&2; exit 1; fi
@@ -59,10 +59,10 @@ bench: ## Run benchmark B1-B8
 	$(PYTHON) scripts/bench.py $(if $(N),--requests $(N))
 
 summary: ## Summarise squid logs into results/
-	$(call todo,THR-7)
+	$(PYTHON) scripts/log_summary.py
 
-eval-fp: ## Evaluate blocklist false positives against Tranco
-	$(call todo,THR-8)
+eval-fp: ## Evaluate blocklist false positives against Tranco (N=top N, default 10000)
+	$(PYTHON) scripts/eval_fp.py $(if $(N),--top $(N))
 
 capture: ## Capture traffic: NAME=x SECS=30
 	$(PYTHON) scripts/capture.py "$(NAME)" "$(or $(SECS),30)"

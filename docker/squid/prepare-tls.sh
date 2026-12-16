@@ -70,7 +70,7 @@ mv "$confd/19-tls-acl.conf.tmp" "$confd/19-tls-acl.conf"
 cp "$templates/sslbump-common.conf.tmpl" "$confd/20-sslbump-common.inc"
 cp "$templates/sslbump-$mode.conf.tmpl" "$confd/20-sslbump.conf"
 # Squid may log the final spliced CONNECT without request headers. Preserve a
-# parallel 16-field record plus client port so the runner can join the two phases.
+# parallel lab record plus client port so the runner can join the two phases.
 format=$(sed -n 's/^logformat lab /logformat tls_trace /p' "$confd/60-logging.conf")
 [ -n "$format" ] || { echo 'Missing lab logformat for TLS evidence' >&2; exit 1; }
 printf '%s\t%%>p\n' "$format" > "$confd/21-tls-trace.conf"

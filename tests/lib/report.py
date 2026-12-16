@@ -7,7 +7,7 @@ import platform
 from collections import Counter
 from pathlib import Path
 
-from .model import FAIL, PASS, PASS_LIMITATION, SKIP, Result
+from .model import FAIL, PASS, PASS_LIMITATION, RUN_SCOPE, SKIP, Result
 
 COLUMNS = ("ID", "Scenario", "Actor", "URL", "State", "Expected", "Observed", "Status", "Evidence")
 
@@ -22,6 +22,10 @@ def row(result: Result, run_id: str = "") -> dict[str, str]:
     target = (case.url or "").replace("{runid}", run_id) or " ".join(case.command) or case.list_file or case.source or ""
     if case.kind == "sni_probe":
         target = f"CONNECT {case.host}:443 sni={case.sni}"
+    elif case.kind == "logcheck" and case.forbidden:
+        target = "logs/**"
+    elif case.kind == "logcheck" and case.source == RUN_SCOPE:
+        target = f"access_lab.log, this run (+{len(case.seed)} seed requests)"
     return {
         "ID": case.id, "Scenario": case.scenario,
         "Actor": case.actor or case.service or "-", "URL": target,
