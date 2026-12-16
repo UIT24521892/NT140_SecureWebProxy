@@ -25,7 +25,7 @@ from urllib.parse import unquote
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from tests.lib import lab, report, squidlog  # noqa: E402
+from tests.lib import lab, report, sample_filter, squidlog  # noqa: E402
 from tests.lib.model import (ACTORS, DEFAULT_STATE, FAIL, PASS, PASS_LIMITATION,  # noqa: E402
                              RUN_SCOPE, SKIP, Case, Result)
 
@@ -124,6 +124,16 @@ class Runner:
                         if line.strip() and not line.lstrip().startswith("#")})
         if not hosts:
             raise lab.Unavailable(f"{case.list_file} is empty or missing (run `make feeds`)")
+        # http_access is first-match (spec §5.4): a host that an earlier rule catches is
+        # blocked with another reason, so it is not a valid sample for this list.
+        # Source ACL of the actor: client-guest sits in lan_guest (spec §2.2, §5.2).
+        src_acls = {"net_guest"} if ACTORS[case.actor or ""].service == "client-guest" \
+            else {"net_staff"}
+        kept = sample_filter.filter_earlier(hosts, path, src_acls)
+        note = kept.note(case.list_file or "")
+        hosts = kept.kept
+        if not hosts:
+            raise lab.Unavailable(f"{case.list_file}: no host left to sample ({note})")
         # Safety (spec §12.3): without this rule a dryrun request would reach the feed host.
         guard = lab.exec_in("squid", ["grep", "-Eqrs", r"^never_direct allow dryrun",
                                       "/etc/squid/conf.d/"])
@@ -140,8 +150,9 @@ class Runner:
                 misses.append(f"{host}={res['outcome']}")
         self.ran.add(case.id)
         rate = good / len(picked)
+        detail = "misses: " + ", ".join(misses[:5]) if misses else "all sampled hosts matched"
         return (rate >= case.min_rate, f"{good}/{len(picked)} matched ({rate:.0%})",
-                "misses: " + ", ".join(misses[:5]) if misses else "all sampled hosts matched")
+                f"{detail}; {note}")
 
     def case_of(self, test_id: str | None) -> Case | None:
         """Case that sent a request tagged `<runid>.<case id>[.suffix]`."""
