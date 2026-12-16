@@ -5,28 +5,25 @@
 > - **Ghi đè** trạng thái hiện tại, không viết nhật ký. Lịch sử xem bằng `git log`.
 > - Mỗi track chỉ sửa section của mình. Section “Chung” do TV1 cập nhật.
 
-**Milestone hiện tại:** M1 đã đạt trên arm64. Checkout ghép `feat/thr-7` đã nghiệm thu S3/S4/S5/S11 và P0 trên arm64; còn dashboard, benchmark và toàn bộ amd64.
-**Cập nhật lần cuối:** 2026-12-16, Claude/TV1 trên `feat/thr-7`: sửa 2 lỗi do review PR #10 tìm ra, đã push lên PR #10.
+**Milestone hiện tại:** M1 đạt trên arm64; đang chạy nước rút M6 (nộp 20/12, lịch ở plan §5.9 "Điều chỉnh ngày 16/12"). P0 arm64 16/12: 0 FAIL. Còn toàn bộ amd64.
+**Cập nhật lần cuối:** 2026-12-16, Claude/TV1 trên `feat/thr-7`: đã push 2 bản sửa review lên PR #10; đang chạy test đầy đủ, bench, capture và viết DOC-1/DOC-3 trên arm64.
 
 ## Chung
 - Môi trường: TV1 dùng Docker Desktop trên Mac M2 (arm64). Hướng dẫn chạy ở `README.md`; phần Windows/Linux chưa ai xác nhận.
 - `main` có INF-1..3, POL-1..6, TLS-1..7/9, THR-2..4, DOC-2 (PR #1–#9 đã merge).
-- Bản ghép THR-5/6/7 + sửa feed FATAL đã commit `e27a1ee` và push lên `feat/thr-7` (PR #10). Chờ TV3 review và nghiệm thu amd64. Lab đang chạy từ checkout chính.
-- Câu hỏi mở #1: fail-open làm bẩn cache. #2 đã chọn A và chờ nghiệm thu.
-- `squid -k parse`: không ERROR/FATAL sau `make feeds` đầy đủ; 1 WARNING `empty ACL threat_ips` (OpenPhish hôm nay 0 IP, URLhaus thiếu Auth-Key).
+- Bản ghép THR-5/6/7 + sửa feed FATAL đã commit `e27a1ee` và push lên `feat/thr-7` (PR #10). Đã thêm 2 bản sửa review (`3b9c487`, `9dff89c`). Chờ TV3 review, nghiệm thu amd64 (17/12) và nhóm duyệt spec.
+- Câu hỏi mở #1: fail-open làm bẩn cache (đề xuất: ghi là giới hạn, không sửa). #2: phương án A, T1.5/T4.3 đạt `PASS (limitation)` trên arm64. #3: có bằng chứng 36 virus trong `log_summary.md`, chờ đóng.
+- `squid -k parse`: không ERROR/FATAL sau `make feeds` đầy đủ; 1 WARNING `empty ACL threat_ips` (URLhaus thiếu Auth-Key; TV1 sẽ thêm key vào `.env`).
 
 ## Track INF/POL (TV1, arm64)
-- Xong trên `main`: INF-1, INF-2, INF-3.
-- Xong trên nhánh làm việc, chưa commit, đã kiểm arm64:
-  - POL-1: auth + nhóm (T1.8, T2.1, T2.2 PASS).
-  - POL-2: `policy/lists/local/*.txt`, `conf.d/11-acl-lists.conf`, `13-acl-misc.conf` (đúng tên ACL spec §5.2).
-  - POL-3: `40-access.conf` đúng thứ tự §5.4 (có `!dryrun` trước 2 rule `dst`), `41-reply-access.conf`, `70-errors.conf`, trang chặn sinh từ `errors/ERR_LAB.tmpl` + `reasons.tsv`.
-  - POL-4: `scripts/set-worktime.sh`, `make worktime` (T2.4–T2.8 PASS).
-  - POL-5: `50-cache.conf`, `templates/delay.conf.tmpl` (S10 4/4 PASS).
-  - POL-6: `s01`, `s02`, `s06`, `s10`. S2 10/10, S6 8/8, S10 4/4, S1 7/8.
-- Sửa dryrun: request `X-Lab-Dryrun` không còn gây tra DNS (verify-log 11/11); `conf.d/14-dryrun.conf` thuộc THR-5, tạo sớm.
-- Bước tiếp: chạy lại T1.5/T4.3 theo A; DOC-1; nghiệm thu amd64; review/merge.
-- Blocker: cần người chạy amd64 và review theo plan §4.
+- Xong trên `main`: INF-1..3, POL-1..6 (PR #1, #4, #7, #8). T1.5/T4.3 đạt theo phương án A (P0 16/12).
+- Thứ tự việc còn lại (chốt 16/12): **làm hết task chặn việc nộp trước**, sau đó mới tới cải tiến.
+  1. Đang làm 16/12 (arm64): `make test` đầy đủ, `make bench`, capture TLS-6, dashboard, `make summary`; DOC-1, rồi DOC-3. Tài liệu agent soạn phải rà soát trước khi commit.
+  2. 17/12: PR #10 trên amd64 (TV2/TV3), slide, Auth-Key URLhaus. Chờ TV3 review, nhóm duyệt spec §12.2.
+  3. Ảnh Wireshark (TV1 tự chụp), báo cáo cuối, video, gói bằng chứng. `slide/` không commit.
+  4. 18/12 tối: đóng băng code.
+  5. Cải tiến demo, chỉ khi 1–4 xong: INF-7 (Firefox host, site thật), INF-8 (`guest-browser` trong `lan_guest`). Xem plan §6.1.
+- Blocker: amd64 và review PR #10.
 
 ## Track TLS (TV2, amd64)
 - Đã merge PR #3: TLS-1/2/3/4/5/6/7/9, DOC-2. TLS-8 (stretch) chưa làm.
