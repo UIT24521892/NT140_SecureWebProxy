@@ -26,6 +26,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Container
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -228,12 +229,19 @@ class Coverage:
         self.dotted: set[str] = set()
         self.dotted = {entry[1:] for entry in entries or () if entry.startswith(".")}
 
-    def covers(self, entry: str) -> bool:
-        """True if a `.parent` here matches the entry (`.a.com` matches `a.com` and
-        `.x.a.com`, not `.a.com`). Squid warns about exactly these (docs/verify-log.md)."""
+    def parent_of(self, entry: str) -> str | None:
+        """The `.parent` here that matches the entry (`.a.com` matches `a.com` and
+        `.x.a.com`, not `.a.com`), or None. Squid warns about exactly these
+        (docs/verify-log.md)."""
         host = entry.lstrip(".")
         sfx = suffixes(host)
-        return any(s in self.dotted for s in (sfx[1:] if entry.startswith(".") else sfx))
+        for s in (sfx[1:] if entry.startswith(".") else sfx):
+            if s in self.dotted:
+                return "." + s
+        return None
+
+    def covers(self, entry: str) -> bool:
+        return self.parent_of(entry) is not None
 
 
 def dedup_file(entries: list[str]) -> tuple[list[str], int]:
@@ -259,9 +267,32 @@ def prune_across(content: dict[str, list[str]], targets: list[str]) -> dict[str,
     return dropped
 
 
-def acl_conflicts(content: dict[str, list[str]], limit: int = 10) -> list[str]:
+@dataclass(frozen=True)
+class Conflict:
+    """An entry of one file of an ACL covered by a `.parent` in another file of it."""
+    acl: str
+    covered_file: str
+    entry: str
+    parent_file: str
+    parent: str
+
+    @property
+    def files(self) -> tuple[str, str]:
+        return self.covered_file, self.parent_file
+
+    @property
+    def local(self) -> bool:
+        """True if a hand-maintained local/ list is part of the conflict."""
+        return any(rel.startswith("local/") for rel in self.files)
+
+    def __str__(self) -> str:
+        return (f"{self.acl}: {self.covered_file}:{self.entry} is covered by "
+                f"{self.parent} in {self.parent_file}")
+
+
+def find_conflicts(content: dict[str, list[str]], limit: int | None = None) -> list[Conflict]:
     """Cross-file coverage left in an ACL, i.e. what would make squid abort."""
-    found: list[str] = []
+    found: list[Conflict] = []
     for acl, files in ACL_FILES.items():
         for rel in dict.fromkeys(files):
             cover = Coverage(content.get(rel, []))
@@ -271,11 +302,74 @@ def acl_conflicts(content: dict[str, list[str]], limit: int = 10) -> list[str]:
                 if other == rel:
                     continue
                 for entry in content.get(other, []):
-                    if cover.covers(entry):
-                        found.append(f"{acl}: {other}:{entry} is covered by a .parent in {rel}")
-                        if len(found) >= limit:
+                    parent = cover.parent_of(entry)
+                    if parent is not None:
+                        found.append(Conflict(acl, other, entry, rel, parent))
+                        if limit is not None and len(found) >= limit:
                             return found
     return found
+
+
+def acl_conflicts(content: dict[str, list[str]], limit: int = 10) -> list[str]:
+    return [str(c) for c in find_conflicts(content, limit)]
+
+
+def assemble(active: dict[str, list[str]], frozen: Container[str]
+             ) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """Every list file of an ACL as squid would load it after this run, pruned across
+    files. `active` maps refreshed feed files to their unpruned entries. A kept feed
+    file is rebuilt from its unpruned copy in raw.d/, unless it is `frozen` (then its
+    current content is used, so it can only lose entries)."""
+    content = {rel: load_list(LISTS / rel) for files in ACL_FILES.values() for rel in files}
+    for rel in COVERERS:
+        if rel not in active and rel not in frozen and (RAW / Path(rel).name).exists():
+            content[rel] = load_list(RAW / Path(rel).name)
+    content.update(active)
+    dropped = prune_across(content, [r for r in COVERERS if content.get(r)])
+    return content, dropped
+
+
+@dataclass
+class Settled:
+    content: dict[str, list[str]]
+    dropped: dict[str, int]                      # prune_across() result
+    blamed: dict[str, Conflict] = field(default_factory=dict)   # refreshed file not written
+    frozen: dict[str, Conflict] = field(default_factory=dict)   # kept file not rebuilt
+    fatal: list[Conflict] = field(default_factory=list)         # nothing may be written
+
+
+def settle(fresh: dict[str, list[str]]) -> Settled:
+    """Build the lists and remove the cross-file conflicts prune_across() leaves.
+
+    A conflict with a local/ list is fatal: the team must fix local/. A conflict
+    between two feed files (e.g. a phishing host under a malware `.parent` in
+    threat_sni, which is not pruned because that would change its block reason) is
+    removed by keeping the previous version of each file involved: a refreshed file
+    is not written (its source fails) and a kept file is not rebuilt from raw.d/.
+    Repeat until clean; if no file can be reverted any more, the conflict is fatal."""
+    active = dict(fresh)
+    blamed: dict[str, Conflict] = {}
+    frozen: dict[str, Conflict] = {}
+    while True:
+        content, dropped = assemble(active, frozen)
+        found = find_conflicts(content)
+        if not found:
+            return Settled(content, dropped, blamed, frozen)
+        progress = False
+        if not any(c.local for c in found):
+            for c in found:
+                for rel in c.files:
+                    if rel in blamed or rel in frozen:
+                        continue
+                    if rel in active:
+                        del active[rel]
+                        blamed[rel] = c
+                        progress = True
+                    elif rel in COVERERS and (RAW / Path(rel).name).exists():
+                        frozen[rel] = c
+                        progress = True
+        if not progress:
+            return Settled(content, dropped, blamed, frozen, found)
 
 
 # --- sources -----------------------------------------------------------------
@@ -477,31 +571,44 @@ def main(argv: list[str] | None = None) -> int:
         fresh[rel], dup = dedup_file(fresh[rel])
         owner[rel].duplicates += dup
     raw_fresh = dict(fresh)
-    content = {rel: load_list(LISTS / rel) for files in ACL_FILES.values() for rel in files}
-    for rel in COVERERS:
-        if rel not in fresh and (RAW / Path(rel).name).exists():
-            content[rel] = load_list(RAW / Path(rel).name)
-    content.update(fresh)
+    settled = settle(raw_fresh)
+    content = settled.content
     stale: dict[str, list[str]] = {}       # kept feed file whose final content changed
-    for rel, n in prune_across(content, [r for r in COVERERS if content.get(r)]).items():
-        if rel in fresh:
-            owner[rel].covered_by_acl += n
-            fresh[rel] = content[rel]
-        elif content[rel] != load_list(LISTS / rel):
-            stale[rel] = content[rel]
-            print(f"feeds: {rel}: kept source rebuilt against the other files of its ACL, "
-                  f"{n} entries covered elsewhere")
 
-    conflicts = acl_conflicts(content)
-    if conflicts:
-        print("feeds: these entries would make squid abort, fix the local/ lists:", file=sys.stderr)
-        for line in conflicts:
-            print("  " + line, file=sys.stderr)
+    if settled.fatal:
+        if any(c.local for c in settled.fatal):
+            print("feeds: these entries would make squid abort, fix the local/ lists:",
+                  file=sys.stderr)
+        else:
+            print("feeds: these feed entries would make squid abort and no refreshed file "
+                  "explains them (the lists on disk already conflict), nothing written:",
+                  file=sys.stderr)
+        for c in settled.fatal[:10]:
+            print(f"  {c}", file=sys.stderr)
         for st in owner.values():
             failed(st, "cross-file conflict in an ACL")
         fresh.clear()
-        stale.clear()
         ip_parts.clear()
+    else:
+        # A phishing host under a malware `.parent` (or the reverse of what COVERERS
+        # prunes) is a policy question, not a local/ typo: only the files involved wait.
+        for rel, c in settled.blamed.items():
+            print(f"feeds: {rel}: conflicts with another feed file, {c}", file=sys.stderr)
+            st = owner[rel]
+            failed(st, f"feed-vs-feed conflict: {c}")
+            ip_parts.pop(st.name, None)
+            del fresh[rel]
+        for rel, c in settled.frozen.items():
+            print(f"feeds: {rel}: kept as is, its rebuild from raw.d/ conflicts with another "
+                  f"feed file, {c}", file=sys.stderr)
+        for rel, n in settled.dropped.items():
+            if rel in fresh:
+                owner[rel].covered_by_acl = n
+                fresh[rel] = content[rel]
+            elif content[rel] != load_list(LISTS / rel):
+                stale[rel] = content[rel]
+                print(f"feeds: {rel}: kept source rebuilt against the other files of its ACL, "
+                      f"{n} entries covered elsewhere")
 
     # Every list write goes through save(), so a failed squid parse can roll back.
     backup: dict[Path, bytes | None] = {}

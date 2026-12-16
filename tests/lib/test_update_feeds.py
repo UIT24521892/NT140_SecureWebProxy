@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import tarfile
 import tempfile
@@ -69,7 +70,7 @@ class PruneAcrossTest(unittest.TestCase):
         self.assertEqual(len(uf.acl_conflicts(content)), 1)
 
 
-class MainTest(unittest.TestCase):
+class FeedTree(unittest.TestCase):
     """main() with fake downloads in a temporary repo tree."""
 
     def setUp(self) -> None:
@@ -102,6 +103,14 @@ class MainTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def fake_fetch(self, url: str) -> bytes:
+        raise NotImplementedError
+
+    def feed(self, name: str) -> list[str]:
+        return uf.load_list(self.lists / "feeds" / name)
+
+
+class MainTest(FeedTree):
+    def fake_fetch(self, url: str) -> bytes:
         if url == uf.OPENPHISH_URL:
             return b"https://0365dd.com/login\nhttps://keep.example/a\n"
         return ut1_archive("phishing", self.ut1)
@@ -110,9 +119,6 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(uf, "squid_reload", return_value=reload_rc), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return uf.main(["--only", only, "--categories", "phishing"])
-
-    def feed(self, name: str) -> list[str]:
-        return uf.load_list(self.lists / "feeds" / name)
 
     def test_no_cross_file_coverage_is_written(self) -> None:
         self.assertEqual(self.run_main(0), 0)
@@ -150,6 +156,101 @@ class MainTest(unittest.TestCase):
                 rc = uf.main(["--only", "openphish,ut1", "--categories", "phishing"])
         self.assertEqual(rc, 1)
         reload.assert_not_called()
+        for name in uf.REQUIRED:
+            self.assertEqual((self.lists / "feeds" / name).read_text(), self.old, name)
+
+
+class FeedConflictTest(FeedTree):
+    """A phishing host under a malware `.parent` (threat_sni) blocks only its sources."""
+
+    CATS = "gambling games social_networks phishing malware"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.openphish = b"https://evil.example/login\nhttps://keep.example/a\n"
+        self.cats = {"gambling": ["bet.example"], "games": ["play.example"],
+                     "social_networks": ["chat.example"], "phishing": ["fish.example"],
+                     "malware": ["evil.example", "bad.example"]}
+
+    def fake_fetch(self, url: str) -> bytes:
+        if url == uf.OPENPHISH_URL:
+            return self.openphish
+        cat = url.rsplit("/", 1)[1].removesuffix(".tar.gz")
+        return ut1_archive(cat, self.cats[cat])
+
+    def run_ut1(self, only: str = "openphish,ut1", cats: str = CATS
+                ) -> tuple[int, str, mock.MagicMock]:
+        err = io.StringIO()
+        with mock.patch.object(uf, "squid_reload", return_value=0) as reload, \
+                redirect_stdout(io.StringIO()), redirect_stderr(err):
+            rc = uf.main(["--only", only, "--categories", cats])
+        return rc, err.getvalue(), reload
+
+    def status(self) -> dict[str, str]:
+        stats = json.loads((Path(self.tmp.name) / "results" / "feeds_stats.json").read_text())
+        return {s["name"]: s["status"] for s in stats["sources"]}
+
+    def assert_clean_on_disk(self) -> None:
+        content = {rel: uf.load_list(self.lists / rel)
+                   for files in uf.ACL_FILES.values() for rel in files}
+        self.assertEqual(uf.acl_conflicts(content), [])
+
+    def test_feed_vs_feed_fails_only_the_sources_involved(self) -> None:
+        rc, err, reload = self.run_ut1()
+        self.assertEqual(rc, 0)
+        reload.assert_called_once()
+        self.assertEqual(self.status(), {
+            "openphish": "error", "ut1:gambling": "ok", "ut1:games": "ok",
+            "ut1:social_networks": "ok", "ut1:phishing": "ok", "ut1:malware": "error"})
+        # Both files of the conflicting pair keep their previous content.
+        self.assertEqual((self.lists / "feeds" / "phishing.txt").read_text(), self.old)
+        self.assertEqual((self.lists / "feeds" / "ut1_malware.txt").read_text(), self.old)
+        self.assertFalse((self.lists / "feeds" / "threat_ips.d" / "openphish.txt").exists())
+        # Unrelated lists are refreshed.
+        self.assertEqual(self.feed("ut1_gambling.txt"), [".bet.example"])
+        self.assertEqual(self.feed("ut1_games.txt"), [".play.example"])
+        self.assertEqual(self.feed("ut1_social_networks.txt"), [".chat.example"])
+        self.assertEqual(self.feed("ut1_phishing.txt"), [".fish.example"])
+        # The message names the two feed files and the entry, and does not blame local/.
+        self.assertIn("threat_sni: feeds/phishing.txt:evil.example is covered by "
+                      ".evil.example in feeds/ut1_malware.txt", err)
+        self.assertNotIn("fix the local/", err)
+        self.assert_clean_on_disk()
+
+    def test_kept_parent_fails_only_the_refreshed_source(self) -> None:
+        (self.lists / "feeds" / "ut1_malware.txt").write_text(".evil.example\n")
+        rc, err, _ = self.run_ut1(only="openphish")
+        self.assertEqual(rc, 1)   # the only source run could not be updated
+        self.assertEqual(self.status(), {"openphish": "error"})
+        self.assertEqual((self.lists / "feeds" / "phishing.txt").read_text(), self.old)
+        self.assertNotIn("fix the local/", err)
+        self.assert_clean_on_disk()
+
+    def test_kept_rebuild_that_conflicts_is_not_written(self) -> None:
+        # OpenPhish y.m.example was pruned under UT1 phishing `.m.example`; UT1 malware
+        # has `.m.example` too. When UT1 phishing drops it, rebuilding phishing.txt from
+        # raw.d/ would put y.m.example under the malware parent: keep phishing.txt as is.
+        raw = self.lists / "feeds" / "raw.d"
+        raw.mkdir()
+        (raw / "phishing.txt").write_text("y.m.example\n")
+        (self.lists / "feeds" / "phishing.txt").write_text("# kept\n")
+        (self.lists / "feeds" / "ut1_phishing.txt").write_text(".m.example\n")
+        (self.lists / "feeds" / "ut1_malware.txt").write_text(".m.example\n")
+        self.cats["phishing"] = ["other.example"]
+        rc, err, _ = self.run_ut1(only="ut1", cats="phishing")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.status(), {"ut1:phishing": "ok"})
+        self.assertEqual(self.feed("ut1_phishing.txt"), [".other.example"])
+        self.assertEqual((self.lists / "feeds" / "phishing.txt").read_text(), "# kept\n")
+        self.assertIn("feeds/phishing.txt: kept as is", err)
+        self.assert_clean_on_disk()
+
+    def test_local_conflict_still_stops_everything(self) -> None:
+        (self.lists / "local" / "games.txt").write_text("x.play.example\n")
+        rc, err, reload = self.run_ut1()
+        self.assertEqual(rc, 1)
+        reload.assert_not_called()
+        self.assertIn("fix the local/ lists", err)
         for name in uf.REQUIRED:
             self.assertEqual((self.lists / "feeds" / name).read_text(), self.old, name)
 
