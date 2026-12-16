@@ -6,11 +6,11 @@
 > - Mỗi track chỉ sửa section của mình. Section “Chung” do TV1 cập nhật.
 
 **Milestone hiện tại:** M1 đã đạt trên arm64. Checkout ghép `feat/thr-7` đã nghiệm thu S3/S4/S5/S11 và P0 trên arm64; còn dashboard, benchmark và toàn bộ amd64.
-**Cập nhật lần cuối:** 2026-12-05, Claude/TV1 trên checkout `feat/thr-7`: nghiệm thu arm64, sửa lỗi Squid FATAL của `update_feeds.py`.
+**Cập nhật lần cuối:** 2026-12-16, Claude/TV1 trên `feat/thr-7`: sửa 2 lỗi do review PR #10 tìm ra, đã push lên PR #10.
 
 ## Chung
 - Môi trường: TV1 dùng Docker Desktop trên Mac M2 (arm64). Hướng dẫn chạy ở `README.md`; phần Windows/Linux chưa ai xác nhận.
-- `main` có INF-1..3, THR-3, và PR #3 (TLS-1/2/3/4/5/6/7/9, DOC-2). PR #1 (POL-1) còn mở.
+- `main` có INF-1..3, POL-1..6, TLS-1..7/9, THR-2..4, DOC-2 (PR #1–#9 đã merge).
 - Bản ghép THR-5/6/7 + sửa feed FATAL đã commit `e27a1ee` và push lên `feat/thr-7` (PR #10). Chờ TV3 review và nghiệm thu amd64. Lab đang chạy từ checkout chính.
 - Câu hỏi mở #1: fail-open làm bẩn cache. #2 đã chọn A và chờ nghiệm thu.
 - `squid -k parse`: không ERROR/FATAL sau `make feeds` đầy đủ; 1 WARNING `empty ACL threat_ips` (OpenPhish hôm nay 0 IP, URLhaus thiếu Auth-Key).
@@ -39,11 +39,13 @@
 - THR-6: ghép S4 và S11. T1.5/T4.3 kiểm TLS_ERROR [L] và log chặn đúng policy. S11 kiểm từng seed và che credential khi báo lỗi.
 - THR-7: dashboard 7890/7891. Summary đọc verdict ICAP ở trường 17, hỗ trợ log 16 trường, tách forced bump và tính revalidation trong mẫu số cache.
 - Sửa 05/12 (TV1/Claude, file của THR-5, cần TV3 review): bản ghép bỏ khử trùng chéo file nên `make feeds` làm Squid FATAL (OpenPhish `x` + UT1 `.x` cùng ACL). Đã khôi phục theo `ACL_FILES`/`COVERERS`, dựng lại từ `feeds/raw.d/`, chặn trước khi ghi nếu xung đột ở `local/`, rollback khi parse lỗi; test `tests/lib/test_update_feeds.py`. Xem verify-log 05/12. Spec §12.2 còn ghi "trong cùng file": cần nhóm duyệt sửa.
+- Sửa 16/12 (trên `feat/thr-7`, PR #10, cần TV3 review): xung đột feed-vs-feed trong `update_feeds.py` chỉ giữ lại file liên quan, không chặn mọi nguồn; `probe_sample` bỏ host đã khớp ACL đứng trước (`tests/lib/sample_filter.py`). Mô tả PR #10 đã sửa theo plan §4.1.
 - Còn nghiệm thu: dashboard real-time, benchmark B1–B8, mọi thứ trên amd64. DOC-3 ngoài phạm vi.
 
 ## Kết quả test gần nhất
 | Ngày | Arch | Lệnh | Kết quả |
 |---|---|---|---|
+| 2026-12-16 | arm64 | `make up`; `make feeds`; `make test S=S3/S4`; `make test P=P0`; `make lint`; `unittest discover -s tests/lib` | Feed: ut1:malware error (archive không có member `malware/domains`), urlhaus SKIP, parse 0 ERROR/FATAL. S3 4/4; S4 5 + 2 [L] + 1 SKIP (T4.6). P0 63: 52 PASS, 11 [L], 0 FAIL. Lint đạt; `tests/lib` 44 OK |
 | 2026-12-05 | arm64 | `make up`; `make feeds`; restart squid; `make test S=S3/S4/S5/S11`; `make test P=P0`; `make lint`; `unittest discover -s tests/lib` | S3 4/4, S4 5 PASS + 2 [L] + 1 SKIP (T4.6, thiếu Auth-Key), S5 8 + 5 [L], S11 3/3. P0 63 case: 52 PASS, 11 PASS (limitation), 0 FAIL, 0 SKIP. Lint đạt; `tests/lib` 32 OK |
 | 2026-12-04 | offline | `python3 -m unittest discover -s tests/lib`; `python3 tests/tls/test_probe.py`; `python3 tests/tls/test_pki.py`; `python3 tests/run_all.py --list --priority P0` | 32 test offline PASS. Runner liệt kê 63 case P0. Log 600 dòng đọc được 444 request và 30 forced bump. `test_testweb` cần CA và mạng Docker của lab |
 | 2026-11-11 | arm64 | `make init`; `make up`; `make test`; `make test P=P0`; `squid -k parse`; `make lint` | 74 case: 63 PASS, 10 PASS (limitation), 1 FAIL (T1.5), 0 SKIP. Lint đạt (16 `.sh`, 24 `.py`) |
