@@ -6,7 +6,7 @@
 > - Mỗi track chỉ sửa section của mình. Section “Chung” do TV1 cập nhật.
 
 **Milestone hiện tại:** M1 đạt trên arm64; đang chạy nước rút M6 (nộp 20/12, lịch ở plan §5.9 "Điều chỉnh ngày 16/12"). `make test` đầy đủ arm64 16/12: 89 case, 0 FAIL, 0 SKIP. Còn toàn bộ amd64.
-**Cập nhật lần cuối:** 2026-12-16 (khuya), Claude/TV1 trên `feat/thr-7`: xong test đầy đủ, bench, capture, summary trên arm64; DOC-1/DOC-3 đã soạn và Fable duyệt, chưa commit.
+**Cập nhật lần cuối:** 17/12/2026, TV1 trên `inf/INF-7-firefox-demo` (tách từ `feat/thr-7` tại `c3a9858`, DOC-1/DOC-3 đã commit).
 
 ## Chung
 - Môi trường: TV1 dùng Docker Desktop trên Mac M2 (arm64). Hướng dẫn chạy ở `README.md`; phần Windows/Linux chưa ai xác nhận.
@@ -17,13 +17,15 @@
 - `results/feeds_stats.json` của `make feeds` 22:23 bị ghi đè khi chạy `--only urlhaus` (script ghi lại toàn bộ file; báo TV3). Chạy lại `make feeds` đầy đủ khi cần số liệu từng nguồn.
 
 ## Track INF/POL (TV1, arm64)
+- INF-7 ngày 17/12: [x] Compose + `docs/firefox/user.js`, [x] build/up/parse, [x] probe và capture, [x] S3/P0 arm64, [ ] ảnh ổ khóa và Wireshark, [ ] P0 amd64 và review trước tối 18/12.
+- `make test P=P0` (005139) 63/63 cùng trạng thái với lần chốt 16/12, `make test S=S3` (005534) 4/4 PASS. `python3 scripts/check_inf7.py`: HTTP/HTTPS đều 403 gambling. Firefox 155 headless có ảnh chặn trong `captures/`. Xem runbook §5 để tập lại.
 - Xong trên `main`: INF-1..3, POL-1..6 (PR #1, #4, #7, #8). T1.5/T4.3 đạt theo phương án A (P0 16/12).
 - Thứ tự việc còn lại (chốt 16/12): **làm hết task chặn việc nộp trước**, sau đó mới tới cải tiến.
-  1. Xong 16/12 (arm64): `make test` đầy đủ, `make bench` (`results/bench/20261216-232159-1ca32a`), 5 capture trong `captures/`, dashboard 7890/7891, `make summary`, URLhaus. Đã soạn `docs/architecture.md`, `policy-matrix.md`, `demo-runbook.md`, `scenarios.md`, `report/outline.md` (Fable duyệt: đạt sau sửa); chờ commit. Runbook chưa tập.
+  1. Xong 16/12 (arm64): `make test` đầy đủ, `make bench` (`results/bench/20261216-232159-1ca32a`), 5 capture trong `captures/`, dashboard 7890/7891, `make summary`, URLhaus. Đã soạn `docs/architecture.md`, `policy-matrix.md`, `demo-runbook.md`, `scenarios.md`, `report/outline.md` (Fable duyệt, đã commit). Runbook chưa tập.
   2. 17/12: PR #10 trên amd64 (TV2/TV3), slide. Chờ TV3 review (`scenarios.md`, `outline.md` thuộc track THR), nhóm duyệt spec §12.2. Báo TV2: `s08_selective.py:20` `SUPPORT_CASES` T1.5 còn mong `BLOCK`.
   3. Ảnh Wireshark (TV1 tự chụp), báo cáo cuối, video, gói bằng chứng. `slide/` không commit.
   4. 18/12 tối: đóng băng code.
-  5. Cải tiến demo, chỉ khi 1–4 xong: INF-7 (Firefox host, site thật; domain cờ bạc thật ghi đè DNS bằng `extra_hosts` về testweb, capture chứng minh 0 DNS/kết nối ra ngoài), INF-8 (`guest-browser` trong `lan_guest`). Xem plan §6.1.
+  5. INF-7 làm trong lúc chờ nhóm. INF-8 chờ nhóm duyệt thay đổi spec §14.
 - Blocker: amd64 và review PR #10.
 
 ## Track TLS (TV2, amd64)

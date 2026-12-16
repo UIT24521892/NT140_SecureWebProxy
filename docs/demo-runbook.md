@@ -57,7 +57,7 @@ RUN=demo-$(date +%Y%m%d%H%M%S)
 | 8 | Ghi tên thư mục chốt | điền bảng §1.3 | |
 
 - Từ sau bước 4, **không** chạy lại `make feeds`, và **không** chạy `scripts/gen-certs.sh --force`. Khi đổi mode TLS, `make tls-mode` chép lại `certs/lab-proxy-ca.*` vào Squid (`docker/squid/prepare-tls.sh`), còn client chỉ nạp CA lúc container start (`docker/client/entrypoint.sh`). Cert sinh lại giữa chừng sẽ làm alice ra `TLS_ERROR`.
-- Nếu `make feeds` báo lỗi nguồn: `update_feeds.py` giữ bản tốt trước đó và rollback khi `squid -k parse` lỗi. S3/T4.5/T4.6 có thể SKIP (T4.6 cần `ABUSECH_AUTH_KEY` trong `.env` và tài khoản abuse.ch đã xác nhận email). Mọi cảnh demo chỉ dùng seed local `*.lab.test`, nên **không** phụ thuộc feed.
+- Nếu `make feeds` báo lỗi nguồn: `update_feeds.py` giữ bản tốt trước đó và rollback khi `squid -k parse` lỗi. S3/T4.5/T4.6 có thể SKIP (T4.6 cần `ABUSECH_AUTH_KEY` trong `.env` và tài khoản abuse.ch đã xác nhận email). Các cảnh chính ở §2 dùng seed local `*.lab.test`. Riêng cảnh gambling trong phụ lục §5 cần feed UT1.
 
 ### 1.2 T-30 phút
 
@@ -84,7 +84,7 @@ docker compose exec -T client-staff openssl x509 -in /usr/local/share/ca-certifi
 
 ### 1.3 File kết quả chốt (điền ở T-1)
 
-Bảng dưới ghi các lần chạy ngày 16/12 trên arm64 (thư mục `results/`, `captures/` là cục bộ, gitignored). `results/latest` hiện trỏ tới `20261216-235441`, đúng lần chốt, nhưng vẫn mở bằng tên thư mục cụ thể (§1.2 bước 12). Nếu code hoặc feed đổi trước ngày demo thì chạy lại §1.1 bước 5–6 và sửa lại bảng.
+Bảng dưới ghi các lần chạy ngày 16/12 trên arm64 (thư mục `results/`, `captures/` là cục bộ, gitignored). Mỗi lần test có thể đổi `results/latest`. Mở lần chốt `20261216-235441` bằng tên thư mục cụ thể (§1.2 bước 12). Nếu code hoặc feed đổi trước ngày demo thì chạy lại §1.1 bước 5–6 và sửa lại bảng.
 
 | Nội dung | Đường dẫn | Ghi chú hiện tại (16/12, arm64) |
 |---|---|---|
@@ -389,32 +389,63 @@ TV1 gõ lệnh trong mọi cảnh. Cột "Thuyết minh" là người nói. Khi 
 
 ---
 
-## 5. Phụ lục: demo bằng Firefox với site thật (CHƯA LÀM)
+## 5. INF-7 — Firefox trên Mac
 
-> **Cải tiến INF-7/INF-8, chỉ dùng khi đã hoàn thành** (plan.md §6.1). Chưa ai chạy thử phần này. Không đưa vào video nếu INF-7 chưa đạt DoD (chạy đủ cảnh trên arm64, có ảnh chụp, ghi rõ cảnh nào không chạy được vì HSTS, pinning hay mạng).
+Dùng hồ sơ Firefox riêng. Chỉ đưa cảnh đã quay thử thành công vào video. INF-8 (trình duyệt guest) chưa triển khai. Request từ Mac qua cổng publish dùng nhóm Staff/Admin, còn cảnh guest dùng probe ở §2.
 
-- **Chuẩn bị Firefox (INF-7):**
-  - Tạo **profile riêng** cho demo, không dùng profile cá nhân.
-  - Settings → Network Settings → Manual proxy `127.0.0.1` port `3128`, tick dùng cho cả HTTPS (plan §3.4).
-  - Import `certs/lab-public-ca.crt` và `certs/lab-proxy-ca.crt` vào Settings → Privacy & Security → Certificates → Authorities, chọn tin cậy để xác thực website.
-  - `about:config`: đặt `network.trr.mode` = `5` để tắt DoH, buộc DNS đi theo proxy.
-  - `PUBLISH_ADDR` giữ `127.0.0.1`.
-  - `about:config`: đặt `network.dns.disablePrefetch` = `true` để Firefox không tự phân giải tên trên host.
-- **Ai đang truy cập:** request từ host đi vào cổng publish, **không** thuộc `net_guest`, nên phải đăng nhập và được xử lý như Staff/Admin (spec §5.3). Firefox sẽ hỏi proxy credential: dùng `alice`/`alice123` hoặc `admin1`/`admin123`.
-- **Cảnh dự kiến:**
-  - `worktime` always (`make worktime MODE=always`, rồi `wait_proxy`): alice mở `instagram.com`, `x.com` (thuộc `social.txt`) và `roblox.com` (thuộc `games.txt`) → trang chặn `reason=worktime`. Ở `never`: cả ba được phép. admin1: được phép ở cả hai mode.
-  - Cờ bạc (chỉ alice): mở domain cờ bạc thật đã chọn (xem phần ghi đè DNS bên dưới) → trang chặn `reason=gambling`. Với HTTPS, Squid chặn ở bước CONNECT rồi ép bump, nên Firefox phải tin Proxy CA thì mới thấy trang chặn.
-  - So sánh cert: Instagram bị bump nên issuer là `NT140 SWG Proxy CA`. `vietcombank.com.vn` có trong `policy/lists/local/nobump.txt` nên được splice, issuer là CA thật của ngân hàng. Xem bằng biểu tượng ổ khóa → chi tiết chứng chỉ.
-- **Ghi đè DNS cho domain cờ bạc (INF-7, đã chốt 16/12):**
-  - Chọn domain offline: phải có trong `policy/lists/feeds/ut1_gambling.txt` và **không** có trong list đứng trước trong `http_access` (ví dụ `ut1_phishing`, `phishing`, `malware`), nếu không trang chặn sẽ ra reason khác. Kiểm lại ngay trước demo vì feed thay đổi sau mỗi `make feeds`. Ứng viên đã kiểm 16/12: `pokerstars.com`, `888casino.com` (`betway.com` bị loại vì có trong `ut1_phishing`).
-  - Thêm `extra_hosts` cho service `squid` trong `docker-compose.yml`, trỏ domain (và `www.`) về testweb `172.30.0.50`. Squid đọc `/etc/hosts` trước DNS (`hosts_file` mặc định là `/etc/hosts`, đã kiểm trong `squid.conf.documented` 16/12), nên rule `dst` như `to_localhost` không phát sinh truy vấn DNS ra ngoài và không có kết nối tới site thật.
-  - Bằng chứng bắt buộc: capture Wireshark trong lúc demo cảnh cờ bạc, trên interface của host và trên `wan` (`make capture NAME=inf7-gambling SECS=…`), filter `dns.qry.name contains "<domain>" || ip.addr == <IP thật>`: phải ra 0 gói. Chụp ảnh kết quả filter.
-  - Chưa triển khai: chỉ làm sau khi xong các task chặn việc nộp (plan §6.1).
-- **Ràng buộc an toàn:**
-  - Không đăng nhập tài khoản thật nào.
-  - Không mở nội dung cờ bạc. Domain cờ bạc chỉ dùng khi đã có ghi đè DNS ở trên, và chỉ chứng minh bị chặn với alice. **admin không demo cờ bạc** (admin được phép, Squid sẽ gửi request tới testweb với Host lạ, không có ý nghĩa demo).
-  - Không mở host lấy từ threat feed (CLAUDE.md §7).
-- **Guest GUI (`guest-browser`, INF-8):** **chưa có** service này. Muốn demo guest thì dùng probe trong `client-guest` như cảnh 2.
+### 5.1 Kiểm tra trước khi mở trình duyệt
+
+Từ gốc repo, dùng helper §0. Cần Docker Desktop, `tshark` trong PATH và feed UT1 đã nạp. Dừng các phiên test, benchmark và trình duyệt dùng chung proxy trước khi bắt gói.
+
+```bash
+docker compose up -d --wait squid client-staff
+docker compose port squid 3128
+make tls-mode MODE=selective
+wait_proxy
+python3 scripts/check_inf7.py
+```
+
+- Cổng phải là `127.0.0.1:3128`. Hai tên `pokerstars.com` và `www.pokerstars.com` trong `/etc/hosts` của Squid phải cùng trỏ tới testweb `172.30.0.50`. Chỉ dùng đúng tên gốc trong cảnh này.
+- Script kiểm tra mapping trong container đang chạy, danh sách UT1 và các ACL ưu tiên trước khi gửi yêu cầu. Nếu thiếu mapping, chạy lại Compose từ nhánh INF-7. Nếu feed đổi, kiểm tra lại bằng script. Dừng cảnh này khi kiểm tra lỗi, không thử một domain khác từ feed.
+- Kết quả cần có cả HTTP và HTTPS trả `403 BLOCK gambling`, log CONNECT của alice ghi `TCP_DENIED`, `policy=gambling`, `HIER_NONE`. Xem cách đọc gói ở §5.3. Nếu thiếu bằng chứng, dùng cảnh nội bộ T2.9 và kết quả T3.1 đã lưu.
+
+### 5.2 Tạo profile và chụp ảnh
+
+1. Mở `about:profiles` trong Firefox, tạo profile `NT140`, mở thư mục **Root Directory** của profile mới rồi thoát hẳn Firefox (⌘Q). Chép [user.js](firefox/user.js) vào thư mục này. Khởi động đúng profile bằng `/Applications/Firefox.app/Contents/MacOS/firefox -no-remote -P NT140`.
+2. Trong **Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import**, nhập lần lượt `certs/lab-public-ca.crt` và `certs/lab-proxy-ca.crt`. Chọn tin cậy để nhận dạng website. Chỉ nhập hai file .crt trong profile lab. Không bỏ qua cảnh báo chứng chỉ.
+3. Kiểm tra proxy HTTP và HTTPS cùng dùng `127.0.0.1:3128`, DoH tắt (`network.trr.mode=5`), DNS prefetch tắt. Mở `https://allowed.lab.test/` và xác thực proxy bằng `alice` / `alice123`. Nếu trang lab không mở được, dừng để kiểm tra profile, CA và proxy.
+4. Quay cảnh cờ bạc ở §5.3 trước các trang khác. Sau đó lần lượt thực hiện bảng dưới. Khi đổi mode hoặc đổi người dùng, thoát hẳn Firefox và mở lại profile để tránh dùng lại kết nối hoặc thông tin xác thực. Không lưu mật khẩu, không đăng nhập tài khoản website.
+
+| Thao tác | Ảnh cần lấy và cách đối chiếu |
+|---|---|
+| `make worktime MODE=always` rồi `wait_proxy`. Dùng alice mở HTTPS của `instagram.com`, `x.com`, `roblox.com` | Từng trang hiện chặn vì `worktime`. Giữ thanh địa chỉ và lý do trong khung hình. |
+| Giữ `always`, đổi sang `admin1` / `admin123` | Cùng ba địa chỉ được phép qua rule `group-admin`. Ghi lại lỗi tải trang nếu website từ chối, chuyển hướng hoặc thiếu tài nguyên. |
+| `make worktime MODE=never` rồi `wait_proxy`. Thử lại với alice và admin1 | Cả hai được phép. Dùng alice xem chi tiết chứng chỉ tại biểu tượng ổ khóa trên trang Instagram đã tải, issuer dự kiến `NT140 SWG Proxy CA` (bump). |
+| Giữ `selective`, mở `https://vietcombank.com.vn/` | Chụp issuer công cộng (splice). Ghi hostname cuối sau chuyển hướng, đối chiếu cột 9–12 của `logs/squid/access_lab.log` sau khi đóng tab. |
+
+Nếu gặp HSTS, pinning, lỗi mạng hoặc `malware`, ghi đúng kết quả và bỏ cảnh chưa đạt. Tránh Discord và GitLab vì snapshot URLhaus hiện tại có thể chặn nhầm. Không thay ACL để làm đẹp kết quả.
+
+### 5.3 Bằng chứng cô lập cho cảnh gambling
+
+Chỉ dùng alice. Đóng các tab khác, giữ trang trống, đợi hết lưu lượng khởi động. Bật Wireshark trên giao diện Internet của Mac (kể cả VPN nếu có), tắt phân giải tên tự động. Trong terminal chạy:
+
+```bash
+python3 scripts/check_inf7.py --firefox 15
+```
+
+Khi terminal báo `Firefox: alice`, dán đúng `https://pokerstars.com/` vào thanh địa chỉ. Chụp trang chặn và đóng tab trước khi hết 15 giây. Dừng Wireshark. Giữ bằng chứng cục bộ, tránh đưa thông tin đăng nhập vào ảnh.
+
+- **Phía Squid.** Mở `captures/inf7-firefox-*.pcap` vừa in ở terminal. Script dùng sniffer trên `any` để thấy cả WAN và resolver Docker trên loopback. Gói SYN từ `172.30.0.10` tới `172.30.0.50:80` là đối chứng do script tạo. Kiểm tra có SYN vào cổng 3128 và log alice bị chặn. File trống hay mất gói không đạt.
+- **Bộ lọc cần cho 0 gói phía Squid.** DNS dùng `dns || ip.addr == 127.0.0.11 || udp.port == 53 || tcp.port == 53`. TCP/UDP ra ngoài dùng `((ip.src == 172.30.0.10 && ip.dst != 172.30.0.0/24) || (ipv6 && ipv6.dst != ::1)) && (tcp || udp)`. Capture bỏ chiều phản hồi từ cổng proxy. Địa chỉ `::1` là loopback IPv6. Bộ đếm DNS vẫn kiểm tra cả loopback. Nếu có lưu lượng nền, kiểm tra nguồn và quay lại trong cửa sổ yên tĩnh.
+- **Phía Mac.** Lọc `dns.qry.name contains "pokerstars.com" || tls.handshake.extensions_server_name contains "pokerstars.com"`. Kiểm tra thêm các kết nối mới trong Statistics → Conversations và các gói `(tcp.flags.syn == 1 && tcp.flags.ack == 0) || udp.dstport == 443` trong khoảng demo. Không tra IP thật để đối chiếu. Bộ lọc tên riêng lẻ không chứng minh được mọi kết nối IP. Nếu không thể giải thích lưu lượng ra ngoài, ghi chưa kết luận và thử lại. Chụp ảnh bộ lọc, số gói và log đi kèm.
+- Chỉ chạy cảnh cờ bạc với alice. Sau buổi demo thoát profile NT140, chuyển lại profile thường và làm §6.
+
+### 5.4 Kết quả thử ngày 17/12, Mac arm64
+
+- Firefox 155 headless dùng profile tạm, hai CA lab và proxy tường minh. Chỉ kiểm tra tài liệu chính, có theo chuyển hướng. Chưa đánh giá đầy đủ tài nguyên phụ hoặc giao diện ổ khóa. Ảnh trang chặn nằm trong `captures/` trên máy TV1.
+- Alice nhận 403 `worktime` ở cả ba site khi chọn `always`. Admin nhận 200 trên Instagram và X ở cả hai mode. Alice nhận 200 trên hai site này ở mode `never` khi thử lại bằng từng tab riêng. Instagram dùng `NT140 SWG Proxy CA`, Vietcombank dùng `GlobalSign GCC R46 OV TLS CA 2025`. Khi tập nên ưu tiên Instagram và X. Roblox trả 308 rồi hết thời gian tại `www.roblox.com` với admin (thử lại 34 giây). Log có `group-admin` và `TCP_MISS_ABORTED`. Chỉ dùng Roblox để minh họa cảnh bị chặn.
+- Python 3.14 ở chế độ kiểm tra chứng chỉ nghiêm ngặt báo `Missing Authority Key Identifier` trên trang chặn HTTPS. Firefox và curl macOS tin Proxy CA và hiện trang 403.
+- Alice nhận 403 `gambling`. `inf7-firefox-20261217-010341.pcap` có 1 SYN đối chứng WAN, 1 SYN tới proxy, 0 DNS và 0 TCP/UDP ra ngoài. Trên Mac, `inf7-mac-20261217-010337.pcapng` chỉ lưu SYN tới 3128 trên lo0 và các gói DNS/SNI khớp tên demo trên en0. Có 2 SYN tới proxy (gồm lượt kiểm tra lab), 0 gói khớp tên. Cần chụp cửa sổ Wireshark khi tập trực tiếp để đối chiếu cả kết nối không có tên.
 
 ---
 

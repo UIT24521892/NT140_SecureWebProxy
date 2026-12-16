@@ -42,6 +42,10 @@ services:
       ICAP_BYPASS: ${ICAP_BYPASS:-off}
       ICAP_ENABLED: ${ICAP_ENABLED:-1}
       GUEST_RATE_BYTES: ${GUEST_RATE_BYTES:-262144}
+    # INF-7: keep both demo names on testweb. UT1 still decides the category.
+    extra_hosts:
+      pokerstars.com: "172.30.0.50"
+      www.pokerstars.com: "172.30.0.50"
     networks:
       lan_staff: { ipv4_address: 10.10.0.10 }
       lan_guest: { ipv4_address: 10.20.0.10 }
