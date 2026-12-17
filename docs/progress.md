@@ -29,7 +29,13 @@
 ## Track TLS (TV2, amd64)
 - Đã merge PR #3: TLS-1/2/3/4/5/6/7/9, DOC-2. TLS-8 (stretch) chưa làm.
 - Gác cổng arm64 (Claude, 11/11): unit test `tests/tls` 9 OK; 3 mode đổi được; `scripts/test_tls.py` 18/25 giống amd64. Sau khi ghép POL: S7 8/8, S8 9/9, S9 8/8 qua runner chung.
-- TLS-7: B7/B8 dùng TLS_MODE=bump và kiểm bằng chứng TLS/ICAP. Các mẫu cũ lưu ở worktree dùng để đối chiếu. Cần chạy lại benchmark đủ B1–B8 với cache và ICAP.
+- 17/12, nghiệm thu amd64 (Claude trên máy TV2, Windows 11 x86_64, Docker Desktop + WSL2), clone sạch:
+  - PR #10 `c3a9858`: `run_all.py` **89 case: 75 PASS, 13 [L], 0 FAIL, 1 SKIP (T4.6, thiếu Auth-Key)** (`results/20261217-134034`). S7 6+2[L], S8 8+1[L], S9 8/8.
+  - PR #11 `ea81d0b`: `run_all.py --priority P0` **63 case: 52 PASS, 11 [L], 0 FAIL, 0 SKIP** (`results/20261217-145014`). `check_inf7.py` chưa chạy (cần tshark trên host).
+  - TLS-7: `bench.py` B1–B8 16/16 PASS (`results/bench/20261217-150645-527a42`). Số đo amd64 chậm hơn arm64 khoảng 2,3–3× ở mọi ô, kể cả B1/B5 không qua Squid: do máy, không phải do lab. Tỉ lệ overhead giống arm64; đã điền cột amd64 ở `scenarios.md` §4.
+  - TLS-4 (nhánh `tls/TLS-4-t15-support-case`): T1.5 trong `s08_selective.py` `SUPPORT_CASES` theo phương án A; `test_tls.py` kiểm `fields` và chờ Squid sau `worktime()`.
+- Windows cần làm khác (verify-log 17/12): ép LF, sinh cert và tải UT1 trong WSL, chạy runner trong WSL sau khi `chmod 644` log trong container. Healthcheck squid quá 5s khi đã nạp UT1 (báo TV1).
+- Còn lại: nguyên nhân Roblox timeout (nếu còn thời gian). TLS-8 không ưu tiên.
 - Blocker: —
 
 ## Track THR (TV3, amd64)
@@ -43,6 +49,7 @@
 ## Kết quả test gần nhất
 | Ngày | Arch | Lệnh | Kết quả |
 |---|---|---|---|
+| 2026-12-17 | amd64 | clone sạch PR #10; `update_feeds.py` (WSL); `run_all.py`; PR #11 `run_all.py --priority P0`; `bench.py` | PR #10: **89 case: 75 PASS, 13 [L], 0 FAIL, 1 SKIP (T4.6)**. PR #11 P0: 63 case, 0 FAIL. Bench B1–B8 16/16 PASS. Feed: openphish ok, UT1 4/5 ok (`ut1:malware` lỗi như arm64), urlhaus SKIP |
 | 2026-12-16 | arm64 | `update_feeds.py --only urlhaus`; `make test`; `make summary` | urlhaus ok 1090 domain + 6352 IP, parse 0 WARNING. **89 case: 76 PASS, 13 [L], 0 FAIL, 0 SKIP** (`results/20261216-235441`, chốt arm64). Summary 2090 request, virus 49 |
 | 2026-12-16 | arm64 | `make test` (chưa có URLhaus); `make bench`; 5 capture | 89: 75 PASS, 13 [L], 1 SKIP (T4.6) (`20261216-231531`). Bench B1–B8 16/16 PASS |
 | 2026-12-16 | arm64 | `make up`; `make feeds`; `make test S=S3/S4`; `make test P=P0`; `make lint`; `unittest discover -s tests/lib` | Feed: ut1:malware error (archive không có member `malware/domains`), urlhaus SKIP, parse 0 ERROR/FATAL. S3 4/4; S4 5 + 2 [L] + 1 SKIP (T4.6). P0 63: 52 PASS, 11 [L], 0 FAIL. Lint đạt; `tests/lib` 44 OK |

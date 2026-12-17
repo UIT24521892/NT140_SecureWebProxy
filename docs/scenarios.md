@@ -30,7 +30,7 @@
 | Capture | `captures/{http,splice,bump,icap}-demo.*`, `captures/icap-eicar.*` | `.pcap`, `.txt` (tcpdump), `.tshark.txt`, `.md`, `*.keys`. Chụp lúc 23:28–23:31, trước khi nạp URLhaus, không chụp lại (không cảnh nào dùng feed) |
 
 - **Môi trường:** Mac M2, Docker Desktop, arm64. HEAD lúc chạy test là commit `d19cdfb` (nhánh `feat/thr-7`, 23:17:10). Commit này chỉ sửa `plan.md` và `docs/progress.md`, code và cấu hình giống `5d803ae`. Working tree lúc chạy có sửa chưa commit ở `plan.md` (dòng INF-7) và các file trong `docs/`, không có sửa nào ở code hay cấu hình.
-- **amd64:** chưa chạy. Theo lịch 4 ngày cuối (plan §5.9), việc này dự kiến làm ngày 17/12. Mọi ô amd64 trong file này ghi `TODO amd64`.
+- **amd64:** chạy 17/12 trên máy TV2 (Windows 11 x86_64, Docker Desktop + WSL2), clone sạch PR #10 `c3a9858`: `results/20261217-134034`, **89 cases: 75 PASS, 13 PASS (limitation), 0 FAIL, 1 SKIP** (T4.6: thiếu Auth-Key URLhaus). Benchmark: `results/bench/20261217-150645-527a42`. Cột amd64 ở mục 1 và mục 4 ghi theo các lần chạy này.
 - **`results/latest`** hiện trỏ tới `20261216-235441`, đúng lần chạy chốt. File này vẫn ghi tên thư mục cụ thể vì symlink đổi sau mỗi lần chạy test.
 - Các file thiết kế liên quan: [architecture.md](architecture.md), [policy-matrix.md](policy-matrix.md), [tls-limitations.md](tls-limitations.md), [wireshark.md](wireshark.md), [demo-runbook.md](demo-runbook.md).
 
@@ -40,19 +40,19 @@ Theo `results.md`, dòng `Summary`: **89 cases: 76 PASS, 13 PASS (limitation), 0
 
 | Scenario | Nội dung | Số case | PASS | PASS (limitation) `[L]` | FAIL | SKIP | amd64 |
 |---|---|---:|---:|---:|---:|---:|---|
-| S0 | Smoke | 6 | 6 | 0 | 0 | 0 | TODO amd64 |
-| S1 | Chính sách theo network | 8 | 7 | 1 | 0 | 0 | TODO amd64 |
-| S2 | User, group, thời gian | 10 | 10 | 0 | 0 | 0 | TODO amd64 |
-| S3 | Category UT1 | 4 | 4 | 0 | 0 | 0 | TODO amd64 |
-| S4 | Phishing, domain độc hại | 8 | 6 | 2 | 0 | 0 | TODO amd64 |
-| S5 | ICAP/ClamAV | 13 | 8 | 5 | 0 | 0 | TODO amd64 |
-| S6 | Loại file | 8 | 6 | 2 | 0 | 0 | TODO amd64 |
-| S7 | HTTPS splice | 8 | 6 | 2 | 0 | 0 | TODO amd64 |
-| S8 | HTTPS selective bump | 9 | 8 | 1 | 0 | 0 | TODO amd64 |
-| S9 | Chống bypass | 8 | 8 | 0 | 0 | 0 | TODO amd64 |
-| S10 | Cache, băng thông | 4 | 4 | 0 | 0 | 0 | TODO amd64 |
-| S11 | Audit, logging | 3 | 3 | 0 | 0 | 0 | TODO amd64 |
-| **Tổng** | | **89** | **76** | **13** | **0** | **0** | TODO amd64 |
+| S0 | Smoke | 6 | 6 | 0 | 0 | 0 | 6 PASS |
+| S1 | Chính sách theo network | 8 | 7 | 1 | 0 | 0 | 7 PASS + 1 [L] |
+| S2 | User, group, thời gian | 10 | 10 | 0 | 0 | 0 | 10 PASS |
+| S3 | Category UT1 | 4 | 4 | 0 | 0 | 0 | 4 PASS |
+| S4 | Phishing, domain độc hại | 8 | 6 | 2 | 0 | 0 | 5 PASS + 2 [L] + 1 SKIP (T4.6) |
+| S5 | ICAP/ClamAV | 13 | 8 | 5 | 0 | 0 | 8 PASS + 5 [L] |
+| S6 | Loại file | 8 | 6 | 2 | 0 | 0 | 6 PASS + 2 [L] |
+| S7 | HTTPS splice | 8 | 6 | 2 | 0 | 0 | 6 PASS + 2 [L] |
+| S8 | HTTPS selective bump | 9 | 8 | 1 | 0 | 0 | 8 PASS + 1 [L] |
+| S9 | Chống bypass | 8 | 8 | 0 | 0 | 0 | 8 PASS |
+| S10 | Cache, băng thông | 4 | 4 | 0 | 0 | 0 | 4 PASS |
+| S11 | Audit, logging | 3 | 3 | 0 | 0 | 0 | 3 PASS |
+| **Tổng** | | **89** | **76** | **13** | **0** | **0** | **75 PASS + 13 [L] + 1 SKIP, 0 FAIL** |
 
 - `[L]` là `PASS (limitation)`: case **cố ý** mong đợi ALLOW hoặc lỗi để chứng minh một giới hạn (spec §13). Không được hiểu 13 case này là 13 mối đe dọa đã bị chặn.
 - Không còn case SKIP. Ở lần chốt trước (`20261216-231531`), T4.6 (P1) SKIP vì `policy/lists/feeds/malware.txt` rỗng (lúc `make feeds` 22:23 `ABUSECH_AUTH_KEY` còn rỗng). Sau khi TV1 thêm Auth-Key và xác nhận email tài khoản abuse.ch, `update_feeds.py --only urlhaus` ghi 1090 entry (mục 6.1), và T4.6 đạt 20/20 ở lần chốt mới (mục S4).
@@ -416,24 +416,24 @@ Mỗi scenario gồm: mục tiêu, cấu hình liên quan, cách chạy, bảng 
 - Mỗi request dùng path mới (`/bench/<runid>/<cfg>/<payload>/<i>/` hoặc `/cacheable/.../1m.bin`) để đảm bảo MISS. B3 dùng path cố định, được làm ấm ngay trước khi đo.
 - `samples.csv` (800 mẫu) xác nhận đúng điều kiện đo: B2, B4, B7, B8 đều `TCP_MISS`; B3 đều `TCP_MEM_HIT`; B6 đều `TCP_TUNNEL`/`splice`; B7, B8 đều `bump`; chỉ B4 và B8 có giá trị adaptation (ICAP đã chạy).
 
-| Cấu hình | Mô tả (spec §13.1) | Payload | TLS_MODE | Status | N | Avg (ms) | p50 (ms) | p95 (ms) | amd64 |
+| Cấu hình | Mô tả (spec §13.1) | Payload | TLS_MODE | Status | N | Avg (ms) | p50 (ms) | p95 (ms) | amd64 avg / p50 / p95 (ms) |
 |---|---|---|---|---|---:|---:|---:|---:|---|
-| B1 | Trực tiếp, HTTP | html | selective | PASS | 50 | 0.773 | 0.750 | 0.883 | TODO amd64 |
-| B1 | Trực tiếp, HTTP | 1m | selective | PASS | 50 | 1.037 | 1.030 | 1.152 | TODO amd64 |
-| B2 | Proxy, HTTP, MISS | html | selective | PASS | 50 | 1.239 | 1.041 | 2.216 | TODO amd64 |
-| B2 | Proxy, HTTP, MISS | 1m | selective | PASS | 50 | 5.111 | 4.900 | 6.274 | TODO amd64 |
-| B3 | Proxy, HTTP, HIT | html | selective | PASS | 50 | 0.701 | 0.662 | 0.794 | TODO amd64 |
-| B3 | Proxy, HTTP, HIT | 1m | selective | PASS | 50 | 3.254 | 3.118 | 4.524 | TODO amd64 |
-| B4 | Proxy, HTTP, MISS + ICAP | html | selective | PASS | 50 | 2.382 | 2.001 | 4.250 | TODO amd64 |
-| B4 | Proxy, HTTP, MISS + ICAP | 1m | selective | PASS | 50 | 10.807 | 10.533 | 12.531 | TODO amd64 |
-| B5 | Trực tiếp, HTTPS | html | selective | PASS | 50 | 18.483 | 18.452 | 19.405 | TODO amd64 |
-| B5 | Trực tiếp, HTTPS | 1m | selective | PASS | 50 | 21.143 | 20.045 | 35.832 | TODO amd64 |
-| B6 | Proxy, HTTPS splice | html | splice | PASS | 50 | 18.279 | 18.071 | 19.218 | TODO amd64 |
-| B6 | Proxy, HTTPS splice | 1m | splice | PASS | 50 | 19.282 | 19.106 | 20.170 | TODO amd64 |
-| B7 | Proxy, HTTPS bump | html | bump | PASS | 50 | 18.954 | 18.579 | 20.512 | TODO amd64 |
-| B7 | Proxy, HTTPS bump | 1m | bump | PASS | 50 | 25.111 | 24.299 | 27.295 | TODO amd64 |
-| B8 | Proxy, HTTPS bump + ICAP | html | bump | PASS | 50 | 20.397 | 19.785 | 24.338 | TODO amd64 |
-| B8 | Proxy, HTTPS bump + ICAP | 1m | bump | PASS | 50 | 28.994 | 28.766 | 30.554 | TODO amd64 |
+| B1 | Trực tiếp, HTTP | html | selective | PASS | 50 | 0.773 | 0.750 | 0.883 | 2.880 / 2.245 / 6.903 |
+| B1 | Trực tiếp, HTTP | 1m | selective | PASS | 50 | 1.037 | 1.030 | 1.152 | 3.392 / 2.979 / 5.525 |
+| B2 | Proxy, HTTP, MISS | html | selective | PASS | 50 | 1.239 | 1.041 | 2.216 | 2.533 / 2.449 / 3.671 |
+| B2 | Proxy, HTTP, MISS | 1m | selective | PASS | 50 | 5.111 | 4.900 | 6.274 | 13.081 / 12.662 / 17.374 |
+| B3 | Proxy, HTTP, HIT | html | selective | PASS | 50 | 0.701 | 0.662 | 0.794 | 1.604 / 1.524 / 2.652 |
+| B3 | Proxy, HTTP, HIT | 1m | selective | PASS | 50 | 3.254 | 3.118 | 4.524 | 7.832 / 7.111 / 12.510 |
+| B4 | Proxy, HTTP, MISS + ICAP | html | selective | PASS | 50 | 2.382 | 2.001 | 4.250 | 9.402 / 5.201 / 11.667 |
+| B4 | Proxy, HTTP, MISS + ICAP | 1m | selective | PASS | 50 | 10.807 | 10.533 | 12.531 | 33.814 / 32.165 / 50.564 |
+| B5 | Trực tiếp, HTTPS | html | selective | PASS | 50 | 18.483 | 18.452 | 19.405 | 46.417 / 43.595 / 65.238 |
+| B5 | Trực tiếp, HTTPS | 1m | selective | PASS | 50 | 21.143 | 20.045 | 35.832 | 59.366 / 57.535 / 87.142 |
+| B6 | Proxy, HTTPS splice | html | splice | PASS | 50 | 18.279 | 18.071 | 19.218 | 54.637 / 53.811 / 82.234 |
+| B6 | Proxy, HTTPS splice | 1m | splice | PASS | 50 | 19.282 | 19.106 | 20.170 | 55.050 / 51.858 / 82.061 |
+| B7 | Proxy, HTTPS bump | html | bump | PASS | 50 | 18.954 | 18.579 | 20.512 | 49.435 / 45.359 / 73.861 |
+| B7 | Proxy, HTTPS bump | 1m | bump | PASS | 50 | 25.111 | 24.299 | 27.295 | 64.788 / 61.962 / 92.455 |
+| B8 | Proxy, HTTPS bump + ICAP | html | bump | PASS | 50 | 20.397 | 19.785 | 24.338 | 60.131 / 55.830 / 92.583 |
+| B8 | Proxy, HTTPS bump + ICAP | 1m | bump | PASS | 50 | 28.994 | 28.766 | 30.554 | 80.288 / 76.111 / 120.073 |
 
 ### Overhead tính từ số thật
 
@@ -457,7 +457,7 @@ Công thức: **tỉ lệ = T(cấu hình) / T(cấu hình gốc)**, **Δ = T(c�
 - **ICAP trên bump (B8/B7):** +7.6% (html) và +15.5% (1 MB) theo avg. Tỉ lệ thấp hơn B4/B2 vì nền B7 đã lớn (khoảng 19–25 ms), còn phần cộng thêm tuyệt đối tương đương (vài ms).
 - **Tài nguyên** (`resources.json`, mỗi cấu hình 1 lần `docker stats --no-stream`): RAM của `squid` từ 124.3 MiB (B1/1m) đến 348.9 MiB (B8/1m); `clamav` khoảng 1011–1015 MiB (signature nằm trong RAM). CPU% là một ảnh chụp tức thời, nhảy giữa ~0% và ~100% giữa các lần, **không dùng** để so sánh.
 
-**Giới hạn của phép đo:** đo trong mạng Docker nội bộ trên **một máy** (Mac M2, Docker Desktop); 50 mẫu mỗi ô; một lần chạy; tuần tự, không đồng thời; testweb là nginx tĩnh trên cùng máy. Số tuyệt đối không đại diện cho mạng thật. Chỉ nên đọc tỉ lệ và chiều hướng. Kết quả amd64: **TODO amd64** (`make bench` trên máy TV2/TV3, dự kiến 17/12).
+**Giới hạn của phép đo:** đo trong mạng Docker nội bộ trên **một máy** (Mac M2, Docker Desktop); 50 mẫu mỗi ô; một lần chạy; tuần tự, không đồng thời; testweb là nginx tĩnh trên cùng máy. Số tuyệt đối không đại diện cho mạng thật. Chỉ nên đọc tỉ lệ và chiều hướng. Kết quả amd64 (17/12, máy TV2): B1–B8 16/16 PASS; số tuyệt đối chậm hơn arm64 khoảng 2,3–3× ở mọi ô, kể cả B1/B5 không qua Squid, nên chênh lệch đến từ máy (Windows + Docker Desktop/WSL2) chứ không từ lab. Tỉ lệ overhead theo p50 với 1 MB giống arm64: B3/B2 0.56×, B4/B2 2.54×, B6/B5 0.90×, B7/B6 1.19×, B8/B7 1.23×. Payload html trên HTTPS ở amd64 nhiễu (p95 ≈ 1,5× p50), không dùng để kết luận.
 
 ## 5. Thống kê log (`make summary`)
 
