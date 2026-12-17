@@ -6,3 +6,8 @@
 *.tmpl text eol=lf
 Dockerfile text eol=lf
 Makefile text eol=lf
+# Data files read inside containers: a CRLF checkout adds '\r' to accounts, ACL lists and block pages.
+*.lab text eol=lf
+*.txt text eol=lf
+*.tsv text eol=lf
+VIRUS_FOUND text eol=lf
