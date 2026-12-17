@@ -17,7 +17,12 @@ for case in CASES:
 
 # Shared acceptance checks requested from TV2 by TV1 (TLS-4).
 SUPPORT_CASES = [
-    dict(id="T1.5", actor="guest", kind="probe", url="https://social.lab.test/", expect="BLOCK", reason="social", priority="P0"),
+    # Same expectation as s01_network.py (spec §13 S1, option A in docs/t15-findings.md):
+    # the CONNECT is denied, Squid forces a bump to serve the block page, the guest does not
+    # trust the Proxy CA, so the client sees TLS_ERROR while the log proves the deny.
+    dict(id="T1.5", actor="guest", kind="probe", url="https://social.lab.test/", expect="TLS_ERROR",
+         fields=dict(result="TCP_DENIED", status=200, method="CONNECT", policy="social"),
+         limitation=True, priority="P0"),
     dict(id="T6.7", actor="alice", kind="probe", url="https://downloads.lab.test/files/setup.exe", expect="ALLOW", limitation=True, state=dict(tls="splice"), priority="P1"),
     dict(id="T6.8", actor="alice", kind="probe", url="https://downloads.lab.test/files/setup.exe", expect="BLOCK", reason="filetype", priority="P1"),
 ]

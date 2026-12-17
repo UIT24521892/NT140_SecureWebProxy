@@ -12,7 +12,7 @@ import subprocess
 import sys
 import uuid
 
-from tls_support import ROOT, ACTORS, compose, current_mode, log_record, probe, switch_mode
+from tls_support import ROOT, ACTORS, compose, current_mode, lab, log_record, probe, switch_mode
 
 MODULES = {"S7": "s07_splice.py", "S8": "s08_selective.py", "S9": "s09_bypass.py", "SUPPORT": "s08_selective.py"}
 
@@ -29,7 +29,10 @@ def worktime(mode: str) -> None:
     output = compose("exec", "-T", "squid", "squid", "-k", "parse")
     if "ERROR" in output.stderr or "FATAL" in output.stderr:
         raise RuntimeError(output.stderr)
+    # With the UT1 feeds loaded a reconfigure takes seconds: wait for port 3128 like switch_mode().
+    offset = lab.cache_log_offset()
     compose("exec", "-T", "squid", "squid", "-k", "reconfigure")
+    lab.wait_squid_ready(offset)
 
 
 def execute(case: dict, runid: str, observations: dict) -> tuple[bool, str, str]:
@@ -74,7 +77,12 @@ def execute(case: dict, runid: str, observations: dict) -> tuple[bool, str, str]
     if case.get("expect_issuer"):
         ok = ok and case["expect_issuer"] in (result["issuer"] or "")
     record = log_record(test_id)
-    return ok, json.dumps(dict(probe=result, log=record), ensure_ascii=False), case["expect"] + (":" + case["reason"] if case.get("reason") else "")
+    expected = case["expect"] + (":" + case["reason"] if case.get("reason") else "")
+    # Optional log assertions, same meaning as Case.fields in the shared runner.
+    if case.get("fields"):
+        ok = ok and record is not None and all(record.get(key) == value for key, value in case["fields"].items())
+        expected += ", log " + ", ".join(f"{key}={value}" for key, value in case["fields"].items())
+    return ok, json.dumps(dict(probe=result, log=record), ensure_ascii=False), expected
 
 
 def main() -> int:
